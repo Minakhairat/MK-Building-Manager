@@ -1,11 +1,12 @@
-# MK Building Manager — Accounting Defect Register & Regression Suite (Phase B — DEMO-Only)
+# MK Building Manager — Accounting Defect Register & Regression Suite (Phase B & B.1 Reconciled — DEMO-Only)
 
-**Document Status:** Phase B Defect Register (Read-Only Audit — Zero Fixes Applied)  
-**Verification Date:** 2026-12-05  
+**Document Status:** Phase B Defect Register — **Reconciled in Phase B.1** (Read-Only Audit — Zero Code Fixes Applied)  
+**Original Verification Date:** 2026-12-05  
+**Phase B.1 Reconciliation Date:** 2026-12-05  
 **Scope:** Local In-Memory DEMO Prototype Only (`src/`)  
 **Total Confirmed Defects:** **12** (4 preserved Phase A defects + 8 newly confirmed Phase B defects)
 
-> **PRESERVATION RULE:** All defects below remain **OPEN / UNFIXED** in the DEMO codebase in strict compliance with Phase B rules. Phase C repairs MUST NOT begin until these reports are reviewed and explicitly approved.
+> **PRESERVATION RULE:** All 12 defects below remain **OPEN / UNFIXED** in the DEMO codebase in strict compliance with Phase B and Phase B.1 rules. Phase C repairs MUST NOT begin until the Phase B.1 exit gate and isolated DEMO target path are confirmed and approved.
 
 ---
 
@@ -13,14 +14,14 @@
 
 | Defect ID | Severity | Origin | Short Title | Linked Tests | Primary Code Location | Status |
 |---|---|---|---|---|---|---|
-| `DEF-ACC-001` | **Critical** | Phase A (Preserved) | Duplicate claim application (no idempotency / duplicate-run guard) | `ALLOC-006` | `src/screens/AssessmentsAndTransactionsScreens.tsx:52-68`, `src/App.tsx:213-235` | **OPEN** |
-| `DEF-ACC-002` | **High** | Phase A (Preserved) | Decimal precision loss & silent negative/zero amount coercion | `ALLOC-007`, `EXP-004`, `EDGE-002` | `src/utils/calculations.ts:9-14,332-349`, `src/screens/AssessmentsAndTransactionsScreens.tsx:315,324` | **OPEN** |
-| `DEF-ACC-003` | **High** | Phase A (Preserved) | Negative cash balance accepted with no overdraft guard or warning | `BUD-002` | `src/screens/AssessmentsAndTransactionsScreens.tsx:305-334`, `src/utils/calculations.ts:45-122` | **OPEN** |
-| `DEF-ACC-004` | **High** | Phase A (Preserved) | Receipt numbering inconsistency & non-monotonic length-based sequence | `RCP-001` | `src/App.tsx:261-275`, `src/data/mockBuildings.ts` | **OPEN** |
-| `DEF-ACC-005` | **High** | Phase B (New) | Custom allocation ignores target total, creates `0 EGP` charges, and breaks on building switch | `ALLOC-005`, `ALLOC-007` | `src/utils/calculations.ts:328-347`, `src/screens/AssessmentsAndTransactionsScreens.tsx:34-42` | **OPEN** |
+| `DEF-ACC-001` | **Critical** | Phase A (Preserved) | Duplicate claim application (missing unique `assessmentRunId` operation idempotency) | `ALLOC-006` | `src/screens/AssessmentsAndTransactionsScreens.tsx:52-68`, `src/App.tsx:213-235` | **OPEN** |
+| `DEF-ACC-002` | **High** | Phase A (Preserved) | Decimal precision loss (missing integer minor units) & silent negative/zero amount coercion | `ALLOC-007`, `EXP-004`, `EDGE-002` | `src/utils/calculations.ts:9-14,332-349`, `src/screens/AssessmentsAndTransactionsScreens.tsx:315,324` | **OPEN** |
+| `DEF-ACC-003` | **High** | Phase A (Preserved) | Physical cash overdraft accepted & missing configurable bank overdraft policy | `BUD-002` | `src/screens/AssessmentsAndTransactionsScreens.tsx:305-334`, `src/utils/calculations.ts:45-122` | **OPEN** |
+| `DEF-ACC-004` | **High** | Phase A (Preserved) | Receipt numbering inconsistency & non-persistent length-based sequence | `RCP-001` | `src/App.tsx:261-275`, `src/data/mockBuildings.ts` | **OPEN** |
+| `DEF-ACC-005` | **High** | Phase B (New) | Custom allocation posts unreconciled totals, creates `0`-value charges, lacks draft mode, and breaks on building switch | `ALLOC-005`, `ALLOC-007` | `src/utils/calculations.ts:328-347`, `src/screens/AssessmentsAndTransactionsScreens.tsx:34-42` | **OPEN** |
 | `DEF-ACC-006` | **High** | Phase B (New) | Missing/negative area, invalid ownership % sum, and `NaN` input silently fabricated or propagated | `ALLOC-007`, `EDGE-003`, `EDGE-004` | `src/utils/calculations.ts:349-355` | **OPEN** |
-| `DEF-ACC-007` | **Critical** | Phase B (New) | In-place mutation of posted expenses/income violates append-only ledger (plus no approval gate) | `EXP-003`, `EXP-002` | `src/App.tsx:249-255`, `src/screens/AssessmentsAndTransactionsScreens.tsx:305-334` | **OPEN** |
-| `DEF-ACC-008` | **High** | Phase B (New) | Building-level arrears netting bug (unit overpayments hide other units' unpaid arrears) | `STMT-004` | `src/utils/calculations.ts:211-212` | **OPEN** |
+| `DEF-ACC-007` | **Critical** | Phase B (New) | In-place mutation of posted expenses/income violates append-only ledger immutability | `EXP-003` | `src/App.tsx:249-255`, `src/screens/AssessmentsAndTransactionsScreens.tsx:305-334` | **OPEN** |
+| `DEF-ACC-008` | **High** | Phase B (New) | Building-level arrears netting bug (unit advance credits hide other units' unpaid arrears) | `STMT-004` | `src/utils/calculations.ts:211-212` | **OPEN** |
 | `DEF-ACC-009` | **Medium** | Phase B (New) | Multi-month receipt period strings corrupt monthly trend chart buckets and labels | `STMT-005` | `src/utils/calculations.ts:253-305`, `src/data/mockBuildings.ts` | **OPEN** |
 | `DEF-ACC-010` | **Medium** | Phase B (New) | Duplicate unit code accepted without building-scoped uniqueness validation | `EDGE-005` | `src/App.tsx:185-190`, `src/screens/UnitsAndOwnersScreens.tsx:66-86` | **OPEN** |
 | `DEF-ACC-011` | **Low** | Phase B (New) | Largest-remainder tie-breaker permanently biases index `0` and rounds at whole-EGP granularity | `EDGE-006` | `src/utils/calculations.ts:360-370` | **OPEN** |
@@ -39,8 +40,8 @@
   3. Set `title = "مطالبة صيانة مصاعد مكررة"`, `period = "2026-12"`, `method = "equal"`, `totalAmountEgp = 9000`.
   4. Click `تطبيق المطالبة تجريبياً` once. Observe `totalBilled = 110,700 EGP` (+9 charges).
   5. Click `تطبيق المطالبة تجريبياً` a second time immediately with identical inputs.
-- **Actual Result (Confirmed Failure):** Second click succeeds with no guard; 9 duplicate `ChargeItem` records are appended (`totalBilled = 119,700 EGP`); Unit `A-101` holds `2` identical charges for `("مطالبة صيانة مصاعد مكررة", "2026-12")`.
-- **Expected Behavior:** Prevent duplicate claim application using a unique run/idempotency key `(buildingId, period, title, method)` or explicit confirmation/disable guard; repeated clicks must not double-bill units.
+- **Actual Result (Confirmed Failure):** Second click succeeds with no guard; 9 duplicate `ChargeItem` records are appended (`totalBilled = 119,700 EGP`); Unit `A-101` holds `2` duplicate charges from the same unguarded submission.
+- **Expected Behavior *(Reconciled in Phase B.1)*:** Assign a unique **`assessmentRunId`** to every assessment creation operation and enforce operation-level idempotency so repeated execution/clicks of the **same** `assessmentRunId` never create duplicate charges. Do **NOT** treat identical `title` and `period` across distinct assessment runs as automatically duplicate business operations (separate legitimate assessments in the same period must remain supported).
 
 ### `DEF-ACC-002` — Decimal Precision Loss & Silent Negative/Zero Amount Coercion (High)
 - **Linked Tests:** `ALLOC-007`, `EXP-004`, `EDGE-002`
@@ -52,10 +53,10 @@
 - **Actual Result (Confirmed Failure):**
   - `1000.75` silently rounds to `1,001 EGP`; custom amounts silently become `100`, `0`, `201`.
   - Expense `-500` and `0` are silently coerced via `Math.max(1, Number(amountEgp) || 1)` into posted `1 EGP` expenses.
-  - Expense `125.75` produces raw cash `21,624.25` while `formatEgp` renders `21,624 ج.م` (`-0.25 EGP` display drift).
-- **Expected Behavior:** Store all monetary values in exact integer minor units (piasters, `0.01 EGP` per `FINANCIAL_DOMAIN_SPECIFICATION.md` §1.3), display decimals consistently without silent rounding drift, and strictly reject `<= 0` or non-numeric amounts with an inline validation error (never coerce to `1` or `0`).
+  - Expense `125.75` produces raw float cash `21,624.25` while `formatEgp` renders `21,624 ج.م` (`-0.25 EGP` display drift).
+- **Expected Behavior *(Reconciled in Phase B.1)*:** Represent all internal financial values in **integer minor units (piasters)** (e.g., `100.75 EGP = 10,075 piasters`, per `FINANCIAL_DOMAIN_SPECIFICATION.md` §1.3) with explicitly defined rules for **input conversion, validation, rounding, allocation, storage, display formatting, and export formatting**. Prohibit floating-point arithmetic for authoritative financial postings. Strictly reject non-finite values (`NaN`, `Infinity`) and reject zero or negative amounts for ordinary postings (permitting negative/offsetting entries only in explicitly authorized reversal or adjustment workflows), never silently coercing to `1` or `0`.
 
-### `DEF-ACC-003` — Negative Cash Balance Acceptance (High)
+### `DEF-ACC-003` — Physical Cash Overdraft Acceptance & Missing Bank Overdraft Policy (High)
 - **Linked Test:** `BUD-002`
 - **Data State:** Clean Building 1 (`cash = 21,750 EGP`, `totalLiquidity = 270,450 EGP`).
 - **Exact Reproduction Steps:**
@@ -64,9 +65,12 @@
   3. Select `type = "مصروف"`, `accountId = "cash"`, `amountEgp = 50000`, `description = "مصروف يتجاوز رصيد الصندوق"`.
   4. Submit form and inspect `accounts` (`الحسابات المالية`) and `dashboard`.
 - **Actual Result (Confirmed Failure):** Expense posts with zero warning or block; `cash` drops to **`-28,250 EGP`** and `totalLiquidity` drops to `220,450 EGP`.
-- **Expected Behavior:** Petty cash (`cash`) disbursements exceeding available balance MUST be blocked (physical cash cannot be negative); bank overdrafts, if ever enabled by policy, require explicit warning/authorization flag.
+- **Expected Behavior *(Reconciled in Phase B.1)*:**
+  - **Default Cash Policy (`cash` / `1010`):** Physical cash disbursements exceeding available cash MUST be **blocked** by default (physical cash cannot be negative).
+  - **Bank Overdraft Policy (`bank` / `1020`):** Bank overdraft behavior MUST be **configurable** according to the building owner's approved accounting policy (do not hardcode a single bank overdraft behavior without an explicit business decision).
+  - **Exception Control:** Any authorized overdraft exception must be permission-controlled and recorded in an immutable audit trail.
 
-### `DEF-ACC-004` — Receipt Numbering Inconsistency & Length-Based Sequence (High)
+### `DEF-ACC-004` — Receipt Numbering Inconsistency & Non-Persistent Length-Based Sequence (High)
 - **Linked Test:** `RCP-001`
 - **Data State:** Clean Building 1 (26 seeded receipts `MK-2026-0701..MK-2026-1008`) and Clean Building 2 (4 seeded receipts `YZ-2026-101..YZ-2026-104`).
 - **Exact Reproduction Steps:**
@@ -74,20 +78,24 @@
   2. Switch to clean Building 2 (`كمبوند الياسمين`), navigate to `payments`, and approve `sz-1`. Inspect generated `receiptNumber`.
 - **Actual Result (Confirmed Failure):**
   - Building 1 generates `MK-DEMO-1027` and `MK-DEMO-1028` (breaks seeded `MK-2026-xxxx` series).
-  - Building 2 generates `MK-DEMO-1005` (overwrites Building 2's `YZ-2026-xxx` prefix with `MK-DEMO-`, omits fiscal year, diverges from spec `RCP-2026-000001`, and uses `1000 + b.receipts.length + 1` which is vulnerable to collision if any entry is removed or across fiscal years).
-- **Expected Behavior:** Maintain a per-building, per-fiscal-year monotonic sequence counter (`nextReceiptSeq`) formatted consistently (e.g., `RCP-2026-000001` or building-configured prefix + fiscal year + zero-padded sequence).
+  - Building 2 generates `MK-DEMO-1005` (overwrites Building 2's `YZ-2026-xxx` prefix with `MK-DEMO-`, omits fiscal year, diverges from spec `RCP-2026-000001`, and uses `1000 + b.receipts.length + 1` which breaks monotonicity and risks collision if any entry is removed or across fiscal years).
+- **Expected Behavior *(Reconciled in Phase B.1)*:** Maintain a **persistent monotonic receipt sequence** scoped by **building and fiscal year**, preserving building-specific prefixes and fiscal-year formatting (e.g., `{buildingPrefix}-{fiscalYear}-{zeroPaddedSeq}`). Never derive the next receipt number from the current receipt record count (`receipts.length`), and never reuse an issued receipt number after deletion, cancellation, or reversal.
 
 ---
 
 ## 3. Newly Confirmed Phase B Defects
 
-### `DEF-ACC-005` — Custom Allocation Target Mismatch, Zero-Amount Charges & Building-Switch Bug (High)
+### `DEF-ACC-005` — Custom Allocation Target Mismatch, Zero-Value Charges, Missing Draft Flow & Building-Switch Bug (High)
 - **Linked Tests:** `ALLOC-005`, `ALLOC-007`
 - **Reproduction:**
-  1. On clean Building 1, select `method = 'custom'` and fill only `u-a101 = 1000`, `u-a102 = 1500` (omitting 7 units) -> apply creates **7 `ChargeItem` rows with `amountEgp: 0`**.
-  2. Fill all 9 units with `5,000 EGP` (`45,000` vs `18,000` target) -> accepted silently with no reconciliation against target total.
+  1. On clean Building 1, select `method = 'custom'` and fill only `u-a101 = 1000`, `u-a102 = 1500` (omitting 7 units) -> apply posts directly and creates **7 `ChargeItem` rows with `amountEgp: 0`**.
+  2. Fill all 9 units with `5,000 EGP` (`45,000` vs `18,000` target) -> posts silently with no reconciliation against target total.
   3. Switch active building from Building 1 to Building 2 while `AssessmentsScreen` holds Building 1 unit IDs in `customAmounts` -> all Building 2 units evaluate to `0 EGP` (`sum = 0`).
-- **Expected Behavior:** Sync `customAmounts` and `method` on `building.id` / `building.units` change; provide optional target-total reconciliation mode showing remaining unallocated variance; skip `0 EGP` units (or block incomplete allocation when required) instead of writing `0 EGP` charges.
+- **Expected Behavior *(Reconciled in Phase B.1)*:**
+  - Allow incomplete custom allocations to be saved as editable **drafts** prior to posting.
+  - **Block posting** unless the sum of allocated amounts reconciles **exactly** to the target amount in integer minor units.
+  - **Never create zero-value (`0`) charges** for units with `0` allocated amount.
+  - Reset/synchronize custom allocation state whenever `building.id` or `building.units` changes so Building 1 unit IDs never leak into Building 2.
 
 ### `DEF-ACC-006` — Missing Area, Invalid Ownership % & `NaN` Allocation Input Silently Corrupted (High)
 - **Linked Tests:** `ALLOC-007`, `EDGE-003`, `EDGE-004`
@@ -95,17 +103,20 @@
   1. Set `u-a101.areaSqm = 0` and `u-a102.areaSqm = -50`, run `area` allocation for `9,000 EGP` -> both units silently get `1 m²` and `8 EGP`.
   2. Set Building 2 `ownershipSharePct = [80, 60, 0, -10]` (sum `130%`), run `ownership` allocation for `10,000 EGP` -> `0%` and `-10%` silently get `0.1%` (`7 EGP` each) and shares renormalize silently.
   3. Pass `Number.NaN` as `totalAmountEgp` -> every unit receives `amountEgp: NaN`.
-- **Expected Behavior:** Validate `Number.isFinite(totalAmountEgp) && totalAmountEgp > 0`, require `areaSqm > 0` for area allocation, and require all `ownershipSharePct > 0` with `Math.abs(sum - 100) <= 0.01` before allowing allocation.
+- **Expected Behavior:** Validate finite positive amounts (`Number.isFinite(totalAmount) && totalAmount > 0`), require strictly positive `areaSqm > 0` for area allocation, and require all `ownershipSharePct > 0` with total within approved tolerance of `100%` (`Math.abs(sum - 100) <= 0.01`) — rejecting invalid data instead of silently fabricating values.
 
-### `DEF-ACC-007` — In-Place Mutation of Posted Expenses/Income Violates Append-Only Ledger (Critical)
-- **Linked Tests:** `EXP-003`, `EXP-002`
+### `DEF-ACC-007` — In-Place Mutation of Posted Expenses/Income Violates Append-Only Ledger Immutability (Critical)
+- **Linked Test:** `EXP-003` *(Phase B.1 reconciliation: strictly separated from `EXP-002`, which tracks the missing expense approval & dual-control workflow as a `BLOCKED` unimplemented feature rather than an immutability defect.)*
 - **Reproduction:** On clean Building 1, edit posted expense `ie-1` (`5,200 EGP` -> `100 EGP`) in `IncomeExpensesScreen`. Bank balance silently jumps `163,700 -> 168,800 EGP` (`+5,100 EGP`) with no reversal record or audit trail.
-- **Expected Behavior:** Enforce append-only accounting (`FINANCIAL_DOMAIN_SPECIFICATION.md` §1.1): disallow editing posted entries and require a compensating reversal/adjustment entry with mandatory reason and audit record.
+- **Expected Behavior:** Enforce append-only accounting (`FINANCIAL_DOMAIN_SPECIFICATION.md` §1.1): posted financial entries MUST be immutable (drafts may be edited only before posting). Corrections must be recorded via compensating reversal/adjustment transactions preserving the original entry, referencing the original transaction ID, and capturing mandatory reason, actor identity, timestamp, and audit record.
 
 ### `DEF-ACC-008` — Building-Level Arrears Netting Bug Under Unit Overpayment (High)
 - **Linked Test:** `STMT-004`
 - **Reproduction:** On clean Building 1 (`totalArrears = 19,450 EGP`), add a `15,000 EGP` advance payment receipt for already-settled Unit `A-102`. `computeBuildingSummary` returns `totalArrears = 4,450 EGP` (`Math.max(0, totalBilled - totalCollected)`), masking `15,000 EGP` of real debt owed by other units.
-- **Expected Behavior:** Compute gross building receivables as `sum(max(0, unit.balanceDueEgp))` across all units, and track negative unit balances separately as `totalAdvanceCredits = sum(max(0, -unit.balanceDueEgp))` (`Account 2100`).
+- **Expected Behavior *(Reconciled in Phase B.1)*:** Calculate receivables and advance credits independently:
+  - **Gross Receivables (`1200`)** = `Sum of positive unit balances` (`∑ max(0, unitBalanceMinor)`).
+  - **Advance Credits (`2100 Advance Credits` liability)** = `Sum of absolute values of negative unit balances` (`∑ max(0, -unitBalanceMinor)`).
+  - One unit's advance credit must never net against or conceal another unit's arrears.
 
 ### `DEF-ACC-009` — Multi-Month Receipt Period Strings Corrupt Monthly Trends & Labels (Medium)
 - **Linked Test:** `STMT-005`
@@ -130,20 +141,31 @@
 
 ---
 
-## 4. Recommended Phase C Repair Order (Pending Owner Review & Approval)
+## 4. Recommended Phase C Repair Order (Reconciled in Phase B.1 — Pending Gate Acceptance)
 
-1. **P0 — Core Accounting Integrity & Ledger Safety (Critical):**
-   - Fix `DEF-ACC-002` (migrate DEMO arithmetic & `formatEgp` to exact integer minor units / piasters + strict `> 0` finite input validation).
-   - Fix `DEF-ACC-001` (prevent duplicate claim application via run-key / idempotency guard).
-   - Fix `DEF-ACC-007` (remove silent in-place editing of posted expenses/income; replace with append-only reversal/adjustment flow).
-2. **P1 — Balance Accuracy, Overdraft Guard & Allocation Validation (High):**
-   - Fix `DEF-ACC-003` (block petty cash overdraft / negative cash balance; explicit warning on bank overdraft).
-   - Fix `DEF-ACC-008` (separate gross unit receivables from `2100 Advance Credits`; stop netting unit overpayments against other units' arrears).
-   - Fix `DEF-ACC-005` & `DEF-ACC-006` (strict validation for `NaN`, missing area, invalid ownership % sum, custom target reconciliation, zero-charge omission, and building-switch state reset).
-   - Fix `DEF-ACC-004` (per-building fiscal-year monotonic receipt counter).
-3. **P2 — Reporting Accuracy & Operational Hygiene (Medium / Low):**
-   - Fix `DEF-ACC-009` (canonical `YYYY-MM` grouping for monthly trends).
-   - Fix `DEF-ACC-010` (building-scoped unique `unit.code` validation).
-   - Fix `DEF-ACC-011` & `DEF-ACC-012` (minor-unit Hamilton tie-breaker rotation, dynamic/selectable dates, and clean `@media print` modal styles).
-4. **P3 — Missing DEMO Capabilities (If Approved for Scope Expansion):**
-   - Expense approval queue (`EXP-002`), Budget vs Actual module (`BUD-001`), Charge-level `PaymentAllocation` & reversals (`RCP-003`), and real client-side CSV/PDF export (`RPT-003`).
+1. **P0 — Critical Accounting Safety:**
+   - Fix `DEF-ACC-002` (exact integer minor-unit / piaster arithmetic across input conversion, validation, rounding, allocation, storage, display, and export; strict finite positive validation; zero silent rounding or coercion).
+   - Fix `DEF-ACC-001` (unique `assessmentRunId` per assessment creation operation; idempotent duplicate-run prevention while preserving legitimate separate assessments that share a title and period).
+   - Fix `DEF-ACC-007` (prevent in-place editing of posted entries; preserve original entries; provide DEMO-labeled reversal/adjustment workflow with mandatory correction reason; keep separate from `EXP-002`).
+2. **P1 — Allocation & Balance Integrity:**
+   - Fix `DEF-ACC-003` (block physical cash overdrafts by default; support configurable bank overdraft policy per building owner's approved accounting policy with permission-controlled, auditable exceptions — do not hardcode bank policy without a business decision).
+   - Fix `DEF-ACC-008` (calculate `Gross Receivables = Sum(positive unit balances)` and `Advance Credits (2100) = Sum(|negative unit balances|)` independently).
+   - Fix `DEF-ACC-005` (support saving incomplete custom drafts; block posting unless reconciled exactly to target in minor units; never create `0`-value charges; synchronize state cleanly on building switch).
+   - Fix `DEF-ACC-006` (strict finite positive amount validation, positive `areaSqm` validation, and ownership % validation within approved tolerance of `100%`; reject invalid data instead of fabricating values).
+   - Fix `DEF-ACC-004` (persistent-style DEMO monotonic receipt counter scoped by building and fiscal year, preserving building prefixes and fiscal-year formatting, never using array length and never reusing issued numbers).
+3. **P2 — Reporting & Data Hygiene:**
+   - Fix `DEF-ACC-009` (canonical `YYYY-MM` keys for monthly trends; separate cash transaction dates from billing-period references).
+   - Fix `DEF-ACC-010` (case-insensitive, trimmed, building-scoped unique `unit.code` validation).
+   - Fix `DEF-ACC-011` (largest-remainder allocation in integer minor units with deterministic, fair tie-breaking and exact amount conservation).
+   - Fix `DEF-ACC-012` (replace hardcoded `'2026-12-04'` dates and add clean `@media print` modal CSS; verify print behavior in a real browser where possible).
+4. **P3 — Missing DEMO Capabilities (Out of Phase C Defect-Repair Scope Unless Explicitly Approved):**
+   - Expense approval & dual-control workflow (`EXP-002`), Budget vs Actual (`BUD-001`), Charge-level `PaymentAllocation` & payment reversals (`RCP-003`), and real PDF/Excel/CSV export (`RPT-003`).
+
+---
+
+## 5. Phase B.1 Reconciliation Audit Log (2026-12-05)
+
+- **Preserved Status:** All 12 defects (`DEF-ACC-001` through `DEF-ACC-012`) remain **`OPEN / UNFIXED`**; original Phase B reproduction steps and observed failures remain intact and traceable.
+- **Reconciled Specifications:** Updated expected behavior definitions for `DEF-ACC-001` (`assessmentRunId`), `DEF-ACC-002` (integer minor-unit lifecycle), `DEF-ACC-003` (cash block vs owner-configurable bank overdraft policy), `DEF-ACC-004` (persistent monotonic building/fiscal-year receipt sequence with non-reuse), `DEF-ACC-005` (draft vs exact-reconciled posting & zero-charge prohibition), `DEF-ACC-007` (strict separation from missing `EXP-002` approval feature), and `DEF-ACC-008` (independent Gross Receivables & `2100 Advance Credits`).
+- **Code Protection:** Zero application source files or config files modified in Phase B.1; Phase C has **NOT** started.
+
