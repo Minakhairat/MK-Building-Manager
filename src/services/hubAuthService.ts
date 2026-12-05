@@ -1,7 +1,9 @@
 import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
+  browserPopupRedirectResolver,
   createUserWithEmailAndPassword,
+  getAuth,
   indexedDBLocalPersistence,
   initializeAuth,
   onAuthStateChanged,
@@ -128,9 +130,16 @@ function initHubSdk(cfg: HubPublicConfig): {
 
   // Split persistence policy: Hub identity persists across PWA restarts for smooth UX;
   // Tenant financial sessions NEVER persist to disk (strictly inMemoryPersistence).
-  const auth = initializeAuth(app, {
-    persistence: indexedDBLocalPersistence,
-  });
+  // Include browserPopupRedirectResolver so signInWithPopup works reliably without auth/argument-error.
+  let auth: Auth;
+  try {
+    auth = initializeAuth(app, {
+      persistence: indexedDBLocalPersistence,
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    auth = getAuth(app);
+  }
 
   if (cfg.recaptchaSiteKey && typeof window !== 'undefined') {
     try {
@@ -243,7 +252,7 @@ export async function signInWithHubGoogle(): Promise<HubUserProfile> {
   }
   const provider = new GoogleAuthProvider();
   provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(sdk.auth, provider);
+  const cred = await signInWithPopup(sdk.auth, provider, browserPopupRedirectResolver);
   if (cred.user.emailVerified) {
     await syncHubUserProfile(sdk.db, sdk.auth, cred.user);
   }
