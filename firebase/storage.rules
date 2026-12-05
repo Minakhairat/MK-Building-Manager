@@ -1,0 +1,83 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function memberDoc() {
+      return firestore.get(/databases/(default)/documents/members/$(request.auth.uid));
+    }
+
+    function isActiveMember() {
+      return request.auth != null && memberDoc().data.status == 'active';
+    }
+
+    function hasRole(roles) {
+      return isActiveMember() && (memberDoc().data.role in roles);
+    }
+
+    function isAllowedProofMime() {
+      return request.resource.contentType in [
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+        'application/pdf'
+      ];
+    }
+
+    function validUploadMetadata() {
+      return request.resource.metadata != null
+        && request.resource.metadata.uploadedByUid == request.auth.uid
+        && request.resource.metadata.entityId is string
+        && request.resource.metadata.entityId.size() >= 3
+        && request.resource.metadata.entityId.size() <= 128;
+    }
+
+    // Payment proofs: submitter uploads once (<= 5 MiB); strictly immutable thereafter
+    match /payment-proofs/{submissionId}/{fileName} {
+      allow create: if isActiveMember()
+        && memberDoc().data.permissions.canSubmitPaymentProof == true
+        && request.resource.size > 0
+        && request.resource.size <= 5 * 1024 * 1024
+        && isAllowedProofMime()
+        && validUploadMetadata()
+        && request.resource.metadata.entityId == submissionId
+        && fileName.matches('^[A-Za-z0-9._-]{1,120}$');
+      allow read: if isActiveMember() && (
+        hasRole(['association_president', 'treasurer', 'auditor'])
+        || resource.metadata.uploadedByUid == request.auth.uid
+      );
+      allow update, delete: if false;
+    }
+
+    // Expense vouchers: finance/manager uploads once (<= 10 MiB); strictly immutable
+    match /expense-vouchers/{expenseId}/{fileName} {
+      allow create: if hasRole(['association_president', 'treasurer', 'manager'])
+        && request.resource.size > 0
+        && request.resource.size <= 10 * 1024 * 1024
+        && isAllowedProofMime()
+        && validUploadMetadata()
+        && request.resource.metadata.entityId == expenseId
+        && fileName.matches('^[A-Za-z0-9._-]{1,120}$');
+      allow read: if hasRole(['association_president', 'treasurer', 'auditor', 'manager'])
+        || (hasRole(['owner']) && memberDoc().data.permissions.canViewBuildingLedgerSummary == true);
+      allow update, delete: if false;
+    }
+
+    // Building governance PDFs (<= 15 MiB PDF only)
+    match /building-docs/{docId}/{fileName} {
+      allow create: if hasRole(['association_president', 'manager'])
+        && request.resource.size > 0
+        && request.resource.size <= 15 * 1024 * 1024
+        && request.resource.contentType == 'application/pdf'
+        && validUploadMetadata()
+        && fileName.matches('^[A-Za-z0-9._-]{1,120}$');
+      allow read: if isActiveMember() && (
+        !hasRole(['tenant']) || resource.metadata.tenantVisible == 'true'
+      );
+      allow update, delete: if false;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

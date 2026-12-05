@@ -1,0 +1,231 @@
+import * as admin from 'firebase-admin';
+import { onCall, HttpsError, type CallableRequest } from 'firebase-functions/v2/https';
+import {
+  executeApplyAssessmentRun,
+  executeApprovePaymentSubmission,
+  executeApprovePendingExpense,
+  executeCloseFiscalPeriod,
+  executePostExpense,
+  executeRedeemMemberInvite,
+  executeReversePayment,
+  executeRevokeMemberAccess,
+  executeUpsertBudgetLine,
+} from './core/ledgerCore';
+import type { TenantMemberDoc, TransactionalStore, TxContext } from './types';
+
+/**
+ * MK Building Manager — Sovereign Blaze Tenant Cloud Functions v2 Entrypoints
+ *
+ * Security Invariants Enforced:
+ * - enforceAppCheck: true on EVERY callable endpoint
+ * - maxInstances: 5 per function (Denial-of-Wallet protection, TM-12)
+ * - Strict CORS allowlist via ALLOWED_PWA_ORIGINS env var (never wildcard '*')
+ * - verifyIdToken(token, true) checking server-side token revocation
+ * - Zero Platform Hub IAM on Tenant Project (exchangePlatformToken signs tenant-locally)
+ */
+
+admin.initializeApp();
+const db = admin.firestore();
+const auth = admin.auth();
+
+const ALLOWED_ORIGINS = (process.env.ALLOWED_PWA_ORIGINS ?? 'https://app.mkbuilding.com')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+const HUB_PROJECT_ID = process.env.MK_HUB_PROJECT_ID ?? '';
+
+const CALLABLE_OPTS = {
+  region: process.env.MK_FUNCTION_REGION ?? 'europe-west3',
+  enforceAppCheck: true,
+  maxInstances: 5,
+  cors: ALLOWED_ORIGINS,
+};
+
+function createFirestoreTransactionalStore(): TransactionalStore {
+  return {
+    async runTransaction<R>(fn: (tx: TxContext) => Promise<R>): Promise<R> {
+      return db.runTransaction(async (fsTx) => {
+        const ctx: TxContext = {
+          async get<T>(collection: string, docId: string): Promise<T | null> {
+            const snap = await fsTx.get(db.collection(collection).doc(docId));
+            return snap.exists ? (snap.data() as T) : null;
+          },
+          async list<T>(collection: string, predicate?: (doc: T) => boolean): Promise<T[]> {
+            const snap = await fsTx.get(db.collection(collection));
+            const docs = snap.docs.map((d) => d.data() as T);
+            return predicate ? docs.filter(predicate) : docs;
+          },
+          set<T>(collection: string, docId: string, data: T): void {
+            fsTx.set(db.collection(collection).doc(docId), data as admin.firestore.DocumentData);
+          },
+        };
+        return fn(ctx);
+      });
+    },
+  };
+}
+
+const store = createFirestoreTransactionalStore();
+
+async function requireVerifiedTenantUid(req: CallableRequest): Promise<string> {
+  if (!req.auth?.uid) {
+    throw new HttpsError('unauthenticated', 'Authenticated Tenant Firebase Auth session required.');
+  }
+  const authHeader = req.rawRequest.headers.authorization ?? '';
+  const match = /^Bearer\s+(.+)$/i.exec(authHeader);
+  if (!match || !match[1]) {
+    throw new HttpsError('unauthenticated', 'Missing Bearer ID token for revocation verification.');
+  }
+  try {
+    const verified = await auth.verifyIdToken(match[1], true); // checkRevoked = true (Layer 2 revocation)
+    if (verified.uid !== req.auth.uid) {
+      throw new Error('UID_MISMATCH');
+    }
+  } catch {
+    throw new HttpsError('unauthenticated', 'Session token expired or revoked.');
+  }
+  return req.auth.uid;
+}
+
+async function verifyHubPlatformToken(platformIdToken: string): Promise<string> {
+  if (!platformIdToken || !HUB_PROJECT_ID) {
+    throw new HttpsError('invalid-argument', 'Missing platformIdToken or MK_HUB_PROJECT_ID config.');
+  }
+  const hubAppName = 'mk-hub-jwt-verifier';
+  const hubApp =
+    admin.apps.find((a) => a?.name === hubAppName) ??
+    admin.initializeApp({ projectId: HUB_PROJECT_ID }, hubAppName);
+
+  try {
+    const decoded = await hubApp.auth().verifyIdToken(platformIdToken, false);
+    if (decoded.aud !== HUB_PROJECT_ID) {
+      throw new Error('AUDIENCE_MISMATCH');
+    }
+    return decoded.uid;
+  } catch {
+    throw new HttpsError('unauthenticated', 'Invalid Hub PlatformIdToken.');
+  }
+}
+
+/**
+ * Sovereign Blaze Model A: Tenant-Local Token Exchange (Zero Hub IAM on Tenant!)
+ * Verifies Hub PlatformIdToken cryptographically via Google public certs (aud == HUB_PROJECT_ID),
+ * verifies active Tenant /members/{globalUid}, and mints a tenant-local custom token with TenantAuth.uid === globalUid.
+ */
+export const exchangePlatformToken = onCall(CALLABLE_OPTS, async (req) => {
+  const globalUid = await verifyHubPlatformToken(String(req.data?.platformIdToken ?? ''));
+
+  const memberSnap = await db.collection('members').doc(globalUid).get();
+  const member = memberSnap.exists ? (memberSnap.data() as TenantMemberDoc) : null;
+  if (!member || member.status !== 'active') {
+    throw new HttpsError('permission-denied', 'No active membership in this building.');
+  }
+
+  // Same-project local signing using Tenant's own mk-tenant-fn-sa (zero Hub IAM required)
+  const tenantCustomToken = await auth.createCustomToken(globalUid, {
+    tenantRole: member.role,
+    sessionEpoch: member.sessionEpoch,
+  });
+  return { tenantCustomToken, uid: globalUid };
+});
+
+export const applyAssessmentRun = onCall(CALLABLE_OPTS, async (req) => {
+  const actorUid = await requireVerifiedTenantUid(req);
+  return executeApplyAssessmentRun(store, {
+    actorUid,
+    assessmentRunId: String(req.data?.assessmentRunId ?? ''),
+    title: String(req.data?.title ?? ''),
+    billingPeriod: String(req.data?.billingPeriod ?? ''),
+    dueDate: String(req.data?.dueDate ?? ''),
+    liabilityClass: req.data?.liabilityClass === 'occupant_payable' ? 'occupant_payable' : 'owner_only',
+    allocationMethod: req.data?.allocationMethod,
+    totalTargetMinor: Number(req.data?.totalTargetMinor),
+    customMapMinor: req.data?.customMapMinor,
+  });
+});
+
+export const approvePaymentSubmission = onCall(CALLABLE_OPTS, async (req) => {
+  const actorUid = await requireVerifiedTenantUid(req);
+  return executeApprovePaymentSubmission(store, {
+    actorUid,
+    submissionId: String(req.data?.submissionId ?? ''),
+    idempotencyKey: String(req.data?.idempotencyKey ?? ''),
+    postingDate: String(req.data?.postingDate ?? ''),
+  });
+});
+
+export const reversePayment = onCall(CALLABLE_OPTS, async (req) => {
+  const actorUid = await requireVerifiedTenantUid(req);
+  return executeReversePayment(store, {
+    actorUid,
+    paymentId: String(req.data?.paymentId ?? ''),
+    reason: String(req.data?.reason ?? ''),
+    postingDate: String(req.data?.postingDate ?? ''),
+    idempotencyKey: String(req.data?.idempotencyKey ?? ''),
+  });
+});
+
+export const postExpense = onCall(CALLABLE_OPTS, async (req) => {
+  const actorUid = await requireVerifiedTenantUid(req);
+  return executePostExpense(store, {
+    actorUid,
+    category: String(req.data?.category ?? ''),
+    description: String(req.data?.description ?? ''),
+    amountMinor: Number(req.data?.amountMinor),
+    paymentAccountId: req.data?.paymentAccountId,
+    incurredDate: String(req.data?.incurredDate ?? ''),
+    idempotencyKey: String(req.data?.idempotencyKey ?? ''),
+    authorizeBankOverdraft: Boolean(req.data?.authorizeBankOverdraft),
+    overdraftReason: req.data?.overdraftReason ? String(req.data.overdraftReason) : undefined,
+  });
+});
+
+export const approvePendingExpense = onCall(CALLABLE_OPTS, async (req) => {
+  const actorUid = await requireVerifiedTenantUid(req);
+  return executeApprovePendingExpense(store, {
+    actorUid,
+    expenseId: String(req.data?.expenseId ?? ''),
+    idempotencyKey: String(req.data?.idempotencyKey ?? ''),
+  });
+});
+
+export const upsertBudgetLine = onCall(CALLABLE_OPTS, async (req) => {
+  const actorUid = await requireVerifiedTenantUid(req);
+  return executeUpsertBudgetLine(store, {
+    actorUid,
+    fiscalYear: String(req.data?.fiscalYear ?? ''),
+    category: String(req.data?.category ?? ''),
+    plannedMinor: Number(req.data?.plannedMinor),
+  });
+});
+
+export const closeFiscalPeriod = onCall(CALLABLE_OPTS, async (req) => {
+  const actorUid = await requireVerifiedTenantUid(req);
+  return executeCloseFiscalPeriod(store, {
+    actorUid,
+    periodId: String(req.data?.periodId ?? ''),
+  });
+});
+
+export const redeemMemberInvite = onCall(CALLABLE_OPTS, async (req) => {
+  // New invitees authenticate with their verified Hub PlatformIdToken before first tenant sign-in
+  const globalUid = await verifyHubPlatformToken(String(req.data?.platformIdToken ?? ''));
+  return executeRedeemMemberInvite(store, {
+    globalUid,
+    fullName: String(req.data?.fullName ?? ''),
+    inviteCode: String(req.data?.inviteCode ?? ''),
+  });
+});
+
+export const revokeMemberAccess = onCall(CALLABLE_OPTS, async (req) => {
+  const actorUid = await requireVerifiedTenantUid(req);
+  return executeRevokeMemberAccess(store, {
+    actorUid,
+    targetUid: String(req.data?.targetUid ?? ''),
+    reason: String(req.data?.reason ?? ''),
+    onAfterCommitRevokeTokens: async (targetUid) => {
+      await auth.revokeRefreshTokens(targetUid);
+    },
+  });
+});

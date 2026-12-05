@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import type { BuildingData, DemoRole, ScreenId } from '../types';
+import { OfflineIndicator, PWAInstallButton } from './PWAInstallButton';
 
 export interface NavItem {
   id: ScreenId;
@@ -221,6 +222,7 @@ export const Layout: React.FC<LayoutProps> = ({
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <PWAInstallButton />
               <button
                 type="button"
                 onClick={() => handleSelect('building-switcher')}
@@ -236,6 +238,7 @@ export const Layout: React.FC<LayoutProps> = ({
           </main>
         </div>
       </div>
+      <OfflineIndicator />
     </div>
   );
 };

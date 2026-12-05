@@ -1,0 +1,279 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isAuthed() {
+      return request.auth != null;
+    }
+
+    function memberPath() {
+      return /databases/$(database)/documents/members/$(request.auth.uid);
+    }
+
+    function memberDoc() {
+      return get(memberPath());
+    }
+
+    // Immediate revocation gate: fails immediately once /members/{uid}.status != 'active'
+    function isActiveMember() {
+      return isAuthed()
+        && exists(memberPath())
+        && memberDoc().data.status == 'active';
+    }
+
+    function hasRole(roles) {
+      return isActiveMember() && (memberDoc().data.role in roles);
+    }
+
+    function isFinanceOrAudit() {
+      return hasRole(['association_president', 'treasurer', 'auditor']);
+    }
+
+    function canViewBuildingFinSummary() {
+      return hasRole(['association_president', 'treasurer', 'auditor', 'manager'])
+        || (hasRole(['owner']) && memberDoc().data.permissions.canViewBuildingLedgerSummary == true);
+    }
+
+    function unitAccessPath(unitId) {
+      return /databases/$(database)/documents/unitAccess/$(unitId + '_' + request.auth.uid);
+    }
+
+    function hasActiveUnitAccess(unitId) {
+      return isActiveMember()
+        && exists(unitAccessPath(unitId))
+        && get(unitAccessPath(unitId)).data.isActive == true;
+    }
+
+    function getUnitAccessType(unitId) {
+      return get(unitAccessPath(unitId)).data.accessType;
+    }
+
+    // --- SYSTEM & INTERNAL SERVER-ONLY COLLECTIONS ---
+    match /system/{docId} {
+      allow read: if isActiveMember();
+      allow write: if false;
+    }
+
+    match /counters/{docId} {
+      allow read, write: if false;
+    }
+
+    match /idempotencyKeys/{docId} {
+      allow read, write: if false;
+    }
+
+    match /inviteLookup/{codeHash} {
+      allow read, write: if false; // Redeemed exclusively via Sovereign Cloud Function
+    }
+
+    match /invites/{inviteId} {
+      allow read: if hasRole(['association_president', 'manager']);
+      allow write: if false;
+    }
+
+    // --- MEMBERSHIPS, OWNERSHIP & ACCESS INDEX ---
+    match /members/{uid} {
+      allow read: if isActiveMember() && (
+        request.auth.uid == uid
+        || hasRole(['association_president', 'manager', 'treasurer', 'auditor'])
+      );
+      allow write: if false;
+    }
+
+    match /unitAccess/{accessId} {
+      allow read: if isActiveMember() && (
+        resource.data.memberUid == request.auth.uid
+        || hasRole(['association_president', 'manager', 'treasurer', 'auditor'])
+      );
+      allow write: if false;
+    }
+
+    match /ownerships/{id} {
+      allow read: if isActiveMember() && (
+        resource.data.ownerUid == request.auth.uid
+        || hasRole(['association_president', 'manager', 'treasurer', 'auditor'])
+      );
+      allow write: if false;
+    }
+
+    match /tenancies/{id} {
+      allow read: if isActiveMember() && (
+        resource.data.tenantUid == request.auth.uid
+        || hasActiveUnitAccess(resource.data.unitId)
+        || hasRole(['association_president', 'manager', 'treasurer', 'auditor'])
+      );
+      allow write: if false;
+    }
+
+    match /units/{unitId} {
+      allow read: if isActiveMember();
+      allow write: if false;
+    }
+
+    match /blocks/{blockId} {
+      allow read: if isActiveMember();
+      allow write: if false;
+    }
+
+    match /unitTypes/{typeId} {
+      allow read: if isActiveMember();
+      allow write: if false;
+    }
+
+    // --- UNPOSTED ASSESSMENT DRAFTS (ZERO LEDGER IMPACT) ---
+    match /assessmentDrafts/{draftId} {
+      allow read: if hasRole(['association_president', 'treasurer', 'manager', 'auditor']);
+      allow create, update: if hasRole(['association_president', 'treasurer', 'manager'])
+        && request.resource.data.status == 'draft'
+        && request.resource.data.totalTargetMinor is int
+        && request.resource.data.totalTargetMinor > 0;
+      allow delete: if hasRole(['association_president', 'treasurer']);
+    }
+
+    // --- POSTED FINANCIAL COLLECTIONS (HARD CLIENT WRITE LOCK) ---
+    match /financialAccounts/{accountId} {
+      allow read: if canViewBuildingFinSummary();
+      allow write: if false;
+    }
+
+    match /assessments/{assessmentId} {
+      allow read: if canViewBuildingFinSummary();
+      allow write: if false;
+    }
+
+    match /unitCharges/{chargeId} {
+      allow read: if isFinanceOrAudit()
+        || (hasActiveUnitAccess(resource.data.unitId) && (
+          getUnitAccessType(resource.data.unitId) == 'owner'
+          || (getUnitAccessType(resource.data.unitId) == 'tenant'
+              && resource.data.liabilityClass == 'occupant_payable')
+        ));
+      allow write: if false;
+    }
+
+    match /ownerObligations/{obligationId} {
+      allow read: if isFinanceOrAudit()
+        || (hasRole(['owner']) && resource.data.ownerUid == request.auth.uid);
+      allow write: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow read: if isFinanceOrAudit()
+        || (hasActiveUnitAccess(resource.data.unitId) && (
+          getUnitAccessType(resource.data.unitId) == 'owner'
+          || (getUnitAccessType(resource.data.unitId) == 'tenant'
+              && resource.data.payerUid == request.auth.uid)
+        ));
+      allow write: if false;
+    }
+
+    match /paymentAllocations/{allocId} {
+      allow read: if isFinanceOrAudit()
+        || (hasActiveUnitAccess(resource.data.unitId) && getUnitAccessType(resource.data.unitId) == 'owner');
+      allow write: if false;
+    }
+
+    match /unitCredits/{unitId} {
+      allow read: if isFinanceOrAudit()
+        || (hasActiveUnitAccess(unitId) && getUnitAccessType(unitId) == 'owner');
+      allow write: if false;
+    }
+
+    match /expenses/{expenseId} {
+      allow read: if canViewBuildingFinSummary();
+      allow write: if false;
+    }
+
+    match /budgets/{budgetId} {
+      allow read: if canViewBuildingFinSummary();
+      allow write: if false;
+    }
+
+    match /fiscalPeriods/{periodId} {
+      allow read: if canViewBuildingFinSummary();
+      allow write: if false;
+    }
+
+    match /ledgerEntries/{entryId} {
+      allow read: if canViewBuildingFinSummary();
+      allow write: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow read: if hasRole(['association_president', 'auditor', 'treasurer', 'manager']);
+      allow write: if false;
+    }
+
+    // --- RESIDENT PAYMENT SUBMISSIONS (UNCONFIRMED PROOF ONLY) ---
+    // Bounded <= 3 unit allocations keep total get()/exists() calls <= 8 (below 10-call Firestore ceiling).
+    // Portfolios with 4..50 units MUST submit via submitPaymentSubmission Cloud Function.
+    function validAlloc(a) {
+      return a is map
+        && a.keys().hasAll(['unitId', 'claimedMinor'])
+        && a.keys().hasOnly(['unitId', 'claimedMinor', 'preferredChargeIds'])
+        && a.unitId is string
+        && a.claimedMinor is int
+        && a.claimedMinor > 0
+        && a.claimedMinor <= 100000000000
+        && hasActiveUnitAccess(a.unitId);
+    }
+
+    match /paymentSubmissions/{subId} {
+      allow read: if isFinanceOrAudit()
+        || (isActiveMember() && resource.data.submittedByUid == request.auth.uid);
+      allow create: if isActiveMember()
+        && memberDoc().data.permissions.canSubmitPaymentProof == true
+        && request.resource.data.submittedByUid == request.auth.uid
+        && request.resource.data.status == 'submitted'
+        && request.resource.data.totalClaimedMinor is int
+        && request.resource.data.totalClaimedMinor > 0
+        && request.resource.data.unitAllocations is list
+        && request.resource.data.unitAllocations.size() >= 1
+        && request.resource.data.unitAllocations.size() <= 3
+        && validAlloc(request.resource.data.unitAllocations[0])
+        && (request.resource.data.unitAllocations.size() < 2 || (
+          validAlloc(request.resource.data.unitAllocations[1])
+          && request.resource.data.unitAllocations[1].unitId != request.resource.data.unitAllocations[0].unitId
+        ))
+        && (request.resource.data.unitAllocations.size() < 3 || (
+          validAlloc(request.resource.data.unitAllocations[2])
+          && request.resource.data.unitAllocations[2].unitId != request.resource.data.unitAllocations[0].unitId
+          && request.resource.data.unitAllocations[2].unitId != request.resource.data.unitAllocations[1].unitId
+        ))
+        && (
+          (request.resource.data.unitAllocations.size() == 1
+            && request.resource.data.unitAllocations[0].claimedMinor == request.resource.data.totalClaimedMinor)
+          || (request.resource.data.unitAllocations.size() == 2
+            && request.resource.data.unitAllocations[0].claimedMinor
+               + request.resource.data.unitAllocations[1].claimedMinor == request.resource.data.totalClaimedMinor)
+          || (request.resource.data.unitAllocations.size() == 3
+            && request.resource.data.unitAllocations[0].claimedMinor
+               + request.resource.data.unitAllocations[1].claimedMinor
+               + request.resource.data.unitAllocations[2].claimedMinor == request.resource.data.totalClaimedMinor)
+        );
+      allow update, delete: if false;
+    }
+
+    // --- NON-FINANCIAL BUILDING OPERATIONS ---
+    match /announcements/{announcementId} {
+      allow read: if isActiveMember();
+      allow create, update: if hasRole(['association_president', 'manager']);
+      allow delete: if hasRole(['association_president']);
+    }
+
+    match /maintenanceTickets/{ticketId} {
+      allow read: if hasRole(['association_president', 'manager', 'treasurer', 'auditor'])
+        || (isActiveMember() && resource.data.createdByUid == request.auth.uid)
+        || (isActiveMember() && resource.data.unitId is string && hasActiveUnitAccess(resource.data.unitId));
+      allow create: if isActiveMember()
+        && request.resource.data.createdByUid == request.auth.uid
+        && request.resource.data.status == 'open';
+      allow update: if hasRole(['association_president', 'manager']);
+      allow delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
