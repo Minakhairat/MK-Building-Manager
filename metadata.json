@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "MK Building Manager",
+  "description": "Arabic-first interactive property and owners' association management UI prototype (DEMO / NON-PRODUCTION) by MK-teck.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
