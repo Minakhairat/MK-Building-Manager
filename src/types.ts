@@ -28,7 +28,16 @@ export type DemoRole =
   | 'مالك وحدة'
   | 'مستأجر';
 
-export type UnitType = 'سكني' | 'إداري' | 'تجاري';
+export const PRESET_UNIT_TYPES = [
+  'سكني',
+  'إداري',
+  'تجاري',
+  'جراج',
+  'محل',
+  'مخزن',
+] as const;
+
+export type UnitType = (typeof PRESET_UNIT_TYPES)[number] | (string & {});
 export type UnitStatus = 'مشغولة بالمالك' | 'مؤجرة' | 'شاغرة';
 export type AllocationMethod = 'equal' | 'area' | 'ownership' | 'actual' | 'custom';
 export type FinancialAccountId = 'cash' | 'bank' | 'reserve';
@@ -142,6 +151,11 @@ export interface PaymentSubmission {
   accountId: FinancialAccountId;
   notes?: string;
   rejectionReason?: string;
+  submittedByUid?: string;
+  submittedByRole?: string;
+  submittedByName?: string;
+  reopenedFromReversalId?: string;
+  proofPreviewDataUrl?: string;
 }
 
 export interface Receipt {
@@ -287,6 +301,10 @@ export interface MaintenanceTicket {
   reportedBy: string;
   createdAt: string;
   estimatedCostEgp: number;
+  photoDataUrl?: string;
+  assignedTo?: string;
+  closedAt?: string;
+  updatedAt?: string;
 }
 
 export interface Supplier {
@@ -331,6 +349,9 @@ export interface Invitation {
   role: 'مالك' | 'مستأجر' | 'عضو مجلس';
   expiresAt: string;
   status: 'نشطة' | 'مستخدمة';
+  usedAt?: string;
+  usedByName?: string;
+  usedByUid?: string;
 }
 
 export interface BuildingMembership {
@@ -348,6 +369,7 @@ export interface BuildingData {
   city: string;
   address: string;
   associationName: string;
+  archived?: boolean;
   totalFloors: number;
   builtYear: number;
   currency: 'EGP';

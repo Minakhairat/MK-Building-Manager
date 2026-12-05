@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react';
 import { INITIAL_BUILDINGS } from './data/mockBuildings';
 import type {
   AllocationMethod,
@@ -48,37 +48,8 @@ import {
   upsertBudgetLine,
 } from './utils/accountingEngine';
 import { getTodayIsoDate } from './utils/calculations';
-import { Layout } from './components/Layout';
-import {
-  BuildingInfoScreen,
-  BuildingSwitcherScreen,
-} from './screens/EntryAndBuildingsScreens';
+import { Layout, isScreenAllowedForRole } from './components/Layout';
 import { AuthEntryScreen } from './screens/AuthEntryScreen';
-import { DashboardScreen } from './screens/DashboardScreen';
-import { OwnersScreen, UnitsScreen } from './screens/UnitsAndOwnersScreens';
-import {
-  FinancialAccountsScreen,
-  OwnerStatementScreen,
-  UnitStatementScreen,
-} from './screens/FinancialAccountsAndStatementsScreens';
-import {
-  AssessmentsScreen,
-  IncomeExpensesScreen,
-  PaymentsScreen,
-} from './screens/AssessmentsAndTransactionsScreens';
-import {
-  InvitationsQrScreen,
-  MaintenanceScreen,
-  MeetingsVotingScreen,
-  ReportsCenterScreen,
-  SettingsMembershipScreen,
-  SuppliersInventoryScreen,
-} from './screens/OperationsAndGovernanceScreens';
-import { ResidentHomeScreen } from './screens/ResidentHomeScreen';
-import {
-  BuildingOnboardingWizardScreen,
-  JoinBuildingScreen,
-} from './screens/OnboardingAndJoinScreens';
 import { resolveHubConfig } from './config/hubConfig';
 import {
   getHubPlatformIdToken,
@@ -104,11 +75,13 @@ import {
 } from './services/tenantLiveRepository';
 import {
   persistSparkBuildingChanges,
+  sparkArchiveWorkspaceLink,
   sparkCreateInvite,
   sparkCreateTicket,
   sparkDeleteInvite,
   sparkDeleteSubmission,
   sparkDeleteTicket,
+  sparkRenameWorkspace,
   sparkSubmitPaymentProof,
   sparkUpdateMember,
   sparkUpdateSubmissionStatus,
@@ -117,6 +90,94 @@ import {
   subscribeSparkWorkspace,
   type LedgerSectionId,
 } from './services/sparkWorkspaceService';
+
+// E2: Lazy-load screens to keep initial bundle lean and fast on mobile
+const BuildingInfoScreen = lazy(() =>
+  import('./screens/EntryAndBuildingsScreens').then((m) => ({ default: m.BuildingInfoScreen }))
+);
+const BuildingSwitcherScreen = lazy(() =>
+  import('./screens/EntryAndBuildingsScreens').then((m) => ({ default: m.BuildingSwitcherScreen }))
+);
+const DashboardScreen = lazy(() =>
+  import('./screens/DashboardScreen').then((m) => ({ default: m.DashboardScreen }))
+);
+const OwnersScreen = lazy(() =>
+  import('./screens/UnitsAndOwnersScreens').then((m) => ({ default: m.OwnersScreen }))
+);
+const UnitsScreen = lazy(() =>
+  import('./screens/UnitsAndOwnersScreens').then((m) => ({ default: m.UnitsScreen }))
+);
+const FinancialAccountsScreen = lazy(() =>
+  import('./screens/FinancialAccountsAndStatementsScreens').then((m) => ({
+    default: m.FinancialAccountsScreen,
+  }))
+);
+const OwnerStatementScreen = lazy(() =>
+  import('./screens/FinancialAccountsAndStatementsScreens').then((m) => ({
+    default: m.OwnerStatementScreen,
+  }))
+);
+const UnitStatementScreen = lazy(() =>
+  import('./screens/FinancialAccountsAndStatementsScreens').then((m) => ({
+    default: m.UnitStatementScreen,
+  }))
+);
+const AssessmentsScreen = lazy(() =>
+  import('./screens/AssessmentsAndTransactionsScreens').then((m) => ({
+    default: m.AssessmentsScreen,
+  }))
+);
+const IncomeExpensesScreen = lazy(() =>
+  import('./screens/AssessmentsAndTransactionsScreens').then((m) => ({
+    default: m.IncomeExpensesScreen,
+  }))
+);
+const PaymentsScreen = lazy(() =>
+  import('./screens/AssessmentsAndTransactionsScreens').then((m) => ({
+    default: m.PaymentsScreen,
+  }))
+);
+const InvitationsQrScreen = lazy(() =>
+  import('./screens/OperationsAndGovernanceScreens').then((m) => ({
+    default: m.InvitationsQrScreen,
+  }))
+);
+const MaintenanceScreen = lazy(() =>
+  import('./screens/OperationsAndGovernanceScreens').then((m) => ({
+    default: m.MaintenanceScreen,
+  }))
+);
+const MeetingsVotingScreen = lazy(() =>
+  import('./screens/OperationsAndGovernanceScreens').then((m) => ({
+    default: m.MeetingsVotingScreen,
+  }))
+);
+const ReportsCenterScreen = lazy(() =>
+  import('./screens/OperationsAndGovernanceScreens').then((m) => ({
+    default: m.ReportsCenterScreen,
+  }))
+);
+const SettingsMembershipScreen = lazy(() =>
+  import('./screens/OperationsAndGovernanceScreens').then((m) => ({
+    default: m.SettingsMembershipScreen,
+  }))
+);
+const SuppliersInventoryScreen = lazy(() =>
+  import('./screens/OperationsAndGovernanceScreens').then((m) => ({
+    default: m.SuppliersInventoryScreen,
+  }))
+);
+const ResidentHomeScreen = lazy(() =>
+  import('./screens/ResidentHomeScreen').then((m) => ({ default: m.ResidentHomeScreen }))
+);
+const BuildingOnboardingWizardScreen = lazy(() =>
+  import('./screens/OnboardingAndJoinScreens').then((m) => ({
+    default: m.BuildingOnboardingWizardScreen,
+  }))
+);
+const JoinBuildingScreen = lazy(() =>
+  import('./screens/OnboardingAndJoinScreens').then((m) => ({ default: m.JoinBuildingScreen }))
+);
 
 export interface ActionOutcome {
   ok: boolean;
@@ -139,6 +200,12 @@ export const App: React.FC = () => {
   );
   const [pendingJoinCode, setPendingJoinCode] = useState<string>('');
   const [pendingJoinBuildingId, setPendingJoinBuildingId] = useState<string>('');
+  const [joinedDemoScope, setJoinedDemoScope] = useState<{
+    buildingId: string;
+    ownerId?: string;
+    unitId?: string;
+    fullName?: string;
+  } | null>(null);
 
   // Live Mode state (supports Free Spark Live Workspaces AND Sovereign Blaze Independent Projects)
   const [hubConfigured, setHubConfigured] = useState<boolean>(false);
@@ -326,6 +393,7 @@ export const App: React.FC = () => {
     setIsLiveMode(false);
     setLiveModeKind('none');
     setLiveBuilding(null);
+    setJoinedDemoScope(null);
     setActiveScreen('login');
   };
 
@@ -336,6 +404,101 @@ export const App: React.FC = () => {
 
   const isSovereignLive = isLiveMode && liveModeKind === 'sovereign-blaze' && Boolean(liveBuilding);
   const isSparkLive = isLiveMode && liveModeKind === 'spark-live' && Boolean(liveBuilding);
+
+  // A1/A2/A3/A4: Derive strict actor UID, scoped owner, and allowed units per role
+  const currentActorUid = hubUser?.uid ?? `demo-${activeRole}`;
+
+  const { scopedOwnerId, allowedUnitIds } = useMemo<{
+    scopedOwnerId: string | undefined;
+    allowedUnitIds: string[] | undefined;
+  }>(() => {
+    const emailLower = hubUser?.email?.trim().toLowerCase() ?? '';
+    const scopeMatchesBuilding =
+      joinedDemoScope && joinedDemoScope.buildingId === activeBuilding.id
+        ? joinedDemoScope
+        : null;
+
+    if (activeRole === 'مستأجر') {
+      let tenantUnit: Unit | undefined;
+      if (scopeMatchesBuilding?.unitId) {
+        tenantUnit = activeBuilding.units.find((u) => u.id === scopeMatchesBuilding.unitId);
+      }
+      if (!tenantUnit && emailLower) {
+        const personByEmail = activeBuilding.people.find(
+          (p) => p.email?.trim().toLowerCase() === emailLower
+        );
+        if (personByEmail) {
+          tenantUnit = activeBuilding.units.find((u) => u.tenantId === personByEmail.id);
+        }
+      }
+      if (!tenantUnit) {
+        tenantUnit =
+          activeBuilding.units.find((u) => u.status === 'مؤجرة' || Boolean(u.tenantId)) ??
+          activeBuilding.units[0];
+      }
+      return {
+        scopedOwnerId: undefined,
+        allowedUnitIds: tenantUnit ? [tenantUnit.id] : [],
+      };
+    }
+
+    if (activeRole === 'مالك وحدة') {
+      let ownerId: string | undefined = scopeMatchesBuilding?.ownerId;
+      if (!ownerId && scopeMatchesBuilding?.unitId) {
+        ownerId = activeBuilding.units.find((u) => u.id === scopeMatchesBuilding.unitId)?.ownerId;
+      }
+      if (!ownerId && emailLower) {
+        const personByEmail = activeBuilding.people.find(
+          (p) => p.email?.trim().toLowerCase() === emailLower
+        );
+        if (personByEmail) ownerId = personByEmail.id;
+      }
+      if (!ownerId) {
+        ownerId =
+          activeBuilding.units.find((u) => Boolean(u.ownerId))?.ownerId ??
+          activeBuilding.people[0]?.id;
+      }
+      const ownedUnits = ownerId
+        ? activeBuilding.units.filter((u) => u.ownerId === ownerId).map((u) => u.id)
+        : [];
+      return {
+        scopedOwnerId: ownerId,
+        allowedUnitIds: ownedUnits,
+      };
+    }
+
+    return { scopedOwnerId: undefined, allowedUnitIds: undefined };
+  }, [activeBuilding, activeRole, hubUser?.email, joinedDemoScope]);
+
+  // A1/A2/A3: Enforce screen-level RBAC route guard whenever screen or role changes
+  useEffect(() => {
+    if (activeScreen === 'login') return;
+    if (!isScreenAllowedForRole(activeScreen, activeRole)) {
+      setActiveScreen(
+        activeRole === 'مالك وحدة' || activeRole === 'مستأجر'
+          ? 'resident-home'
+          : 'dashboard'
+      );
+    }
+  }, [activeScreen, activeRole]);
+
+  // Keep selectedOwnerId / selectedUnitId synced within resident scope
+  useEffect(() => {
+    if (scopedOwnerId && selectedOwnerId !== scopedOwnerId) {
+      setSelectedOwnerId(scopedOwnerId);
+    }
+    if (allowedUnitIds && allowedUnitIds.length > 0 && !allowedUnitIds.includes(selectedUnitId)) {
+      setSelectedUnitId(allowedUnitIds[0]);
+    }
+  }, [scopedOwnerId, allowedUnitIds, selectedOwnerId, selectedUnitId]);
+
+  const existingBuildingNames = useMemo(
+    () => [
+      ...buildings.map((b) => b.name),
+      ...hubBuildings.map((h) => h.buildingName),
+    ],
+    [buildings, hubBuildings]
+  );
 
   const updateActiveBuilding = (
     updater: (b: BuildingData) => BuildingData,
@@ -374,6 +537,7 @@ export const App: React.FC = () => {
 
   const handleSwitchBuilding = (id: string) => {
     setActiveBuildingId(id);
+    setJoinedDemoScope(null);
     const target = buildings.find((b) => b.id === id);
     if (target) {
       setSelectedOwnerId(target.people[0]?.id ?? '');
@@ -381,8 +545,9 @@ export const App: React.FC = () => {
     }
   };
 
-  const actorName = hubUser?.displayName || activeRole;
+  const actorName = joinedDemoScope?.fullName || hubUser?.displayName || activeRole;
 
+  // B3: New buildings start completely clean with zero pre-seeded units, people, charges, or balances
   const handleAddBuildingDemo = (payload: {
     name: string;
     city: string;
@@ -394,15 +559,13 @@ export const App: React.FC = () => {
     const today = getTodayIsoDate();
     const year = today.slice(0, 4);
     const newId = `bldg-demo-${Date.now()}`;
-    const ownerId = `p-demo-${Date.now()}`;
-    const unitId = `u-demo-${Date.now()}`;
     const newBuilding: BuildingData = {
       id: newId,
-      name: payload.name,
-      district: payload.district,
-      city: payload.city,
-      address: payload.address,
-      associationName: payload.associationName,
+      name: payload.name.trim(),
+      district: payload.district.trim(),
+      city: payload.city.trim(),
+      address: payload.address.trim(),
+      associationName: payload.associationName.trim(),
       totalFloors: payload.totalFloors,
       builtYear: Number(year) || 2026,
       currency: 'EGP',
@@ -431,29 +594,8 @@ export const App: React.FC = () => {
           institution: 'حساب الاحتياطي',
         },
       },
-      people: [
-        {
-          id: ownerId,
-          name: 'مؤسس العمارة (تجريبي)',
-          role: 'مالك ومقيم',
-          phone: '0100-000-0000',
-          email: 'owner.demo@mk-teck.local',
-          nationalIdMasked: '••••••••••••••',
-        },
-      ],
-      units: [
-        {
-          id: unitId,
-          code: '101',
-          floor: 'الأول',
-          type: 'سكني',
-          areaSqm: 145,
-          ownershipSharePct: 100,
-          ownerId,
-          status: 'مشغولة بالمالك',
-          monthlyBaseDuesEgp: 0,
-        },
-      ],
+      people: [],
+      units: [],
       charges: [],
       assessmentRuns: [],
       assessmentDrafts: [],
@@ -472,17 +614,94 @@ export const App: React.FC = () => {
       memberships: [
         {
           id: `mem-${Date.now()}`,
-          name: 'مؤسس العمارة (تجريبي)',
+          name: 'رئيس اتحاد الملاك (تجريبي)',
           role: 'رئيس اتحاد الملاك',
-          unitSummary: '101',
+          unitSummary: 'رئيس الاتحاد',
           status: 'نشط',
         },
       ],
     };
     setBuildings((prev) => [...prev, newBuilding]);
     setActiveBuildingId(newId);
-    setSelectedOwnerId(ownerId);
-    setSelectedUnitId(unitId);
+    setSelectedOwnerId('');
+    setSelectedUnitId('');
+  };
+
+  // B4: Rename building (Spark Live or Demo)
+  const handleRenameBuilding = (buildingId: string, newName: string) => {
+    const clean = newName.trim();
+    if (clean.length < 2) return;
+    const isHubLink = hubBuildings.some((h) => h.buildingId === buildingId);
+    if (isHubLink && hubUser) {
+      void sparkRenameWorkspace(buildingId, hubUser.uid, clean).then(() => {
+        void refreshHubBuildings();
+      });
+      if (liveBuilding && liveBuilding.id === buildingId) {
+        setLiveBuilding({ ...liveBuilding, name: clean });
+      }
+      return;
+    }
+    setBuildings((prev) =>
+      prev.map((b) => (b.id === buildingId ? { ...b, name: clean } : b))
+    );
+  };
+
+  // B4: Archive/remove building (Spark Live link or Demo building)
+  const handleArchiveBuilding = (buildingId: string) => {
+    const isHubLink = hubBuildings.some((h) => h.buildingId === buildingId);
+    if (isHubLink && hubUser) {
+      void sparkArchiveWorkspaceLink(hubUser.uid, buildingId).then(() => {
+        void refreshHubBuildings();
+      });
+      if (liveBuilding && liveBuilding.id === buildingId) {
+        sparkUnsubRef.current?.();
+        sparkUnsubRef.current = null;
+        setIsLiveMode(false);
+        setLiveModeKind('none');
+        setLiveBuilding(null);
+      }
+      return;
+    }
+    setBuildings((prev) => {
+      if (prev.length <= 1) return prev;
+      const nextList = prev.filter((b) => b.id !== buildingId);
+      if (activeBuildingId === buildingId && nextList[0]) {
+        setActiveBuildingId(nextList[0].id);
+        setSelectedOwnerId(nextList[0].people[0]?.id ?? '');
+        setSelectedUnitId(nextList[0].units[0]?.id ?? '');
+      }
+      return nextList;
+    });
+  };
+
+  // B2: Rebalance ownership shares across all units proportionally to area so sum === 100.00%
+  const handleRebalanceOwnershipShares = (): ActionOutcome => {
+    if (activeBuilding.units.length === 0) {
+      return { ok: false, error: 'لا توجد وحدات مسجلة لإعادة توزيع نسب الملكية.' };
+    }
+    const weights = activeBuilding.units.map((u) => Math.max(1, Math.round((u.areaSqm || 1) * 100)));
+    const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+    const totalBps = 10000;
+    const raw = weights.map((w, idx) => {
+      const exact = (w * totalBps) / totalWeight;
+      const floor = Math.floor(exact);
+      return { idx, floor, rem: exact - floor };
+    });
+    let remainder = totalBps - raw.reduce((acc, r) => acc + r.floor, 0);
+    const sorted = [...raw].sort((a, b) => b.rem - a.rem || a.idx - b.idx);
+    for (let i = 0; i < remainder; i += 1) {
+      sorted[i % sorted.length].floor += 1;
+    }
+    const bpsByIdx = new Map<number, number>();
+    for (const item of sorted) {
+      bpsByIdx.set(item.idx, item.floor);
+    }
+    const updatedUnits = activeBuilding.units.map((u, idx) => ({
+      ...u,
+      ownershipSharePct: (bpsByIdx.get(idx) ?? 0) / 100,
+    }));
+    replaceActiveBuilding({ ...activeBuilding, units: updatedUnits }, ['units']);
+    return { ok: true };
   };
 
   const handleOpenOwnerStatement = (ownerId: string) => {
@@ -900,6 +1119,10 @@ export const App: React.FC = () => {
       submissionId,
       issuedAt: getTodayIsoDate(),
       issuedBy: isSparkLive ? `${hubUser?.displayName ?? activeRole}` : `${activeRole} (تجريبي)`,
+      approverRole: activeRole,
+      approverUid: currentActorUid,
+      approverName: actorName,
+      approverOwnerId: scopedOwnerId,
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
     replaceActiveBuilding(res.building, ['payments', 'expenses'], true);
@@ -910,6 +1133,9 @@ export const App: React.FC = () => {
   };
 
   const handleRejectSubmissionDemo = (submissionId: string, reason: string) => {
+    if (activeRole !== 'رئيس اتحاد الملاك' && activeRole !== 'أمين الصندوق') {
+      return;
+    }
     if (isSparkLive && liveBuilding) {
       void sparkUpdateSubmissionStatus(liveBuilding.id, submissionId, 'مرفوض', reason);
       return;
@@ -978,6 +1204,9 @@ export const App: React.FC = () => {
           status: 'قيد المراجعة',
           accountId: payload.accountId,
           notes: payload.notes,
+          submittedByUid: currentActorUid,
+          submittedByRole: activeRole,
+          submittedByName: actorName,
         },
         ...b.paymentSubmissions,
       ],
@@ -1075,6 +1304,14 @@ export const App: React.FC = () => {
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
     replaceActiveBuilding(res.building, ['payments', 'expenses']);
+    // C1: Sync reopened submission back to 'قيد المراجعة' on Spark Live
+    if (isSparkLive && liveBuilding && res.data.originalReceipt.submissionId) {
+      void sparkUpdateSubmissionStatus(
+        liveBuilding.id,
+        res.data.originalReceipt.submissionId,
+        'قيد المراجعة'
+      );
+    }
     return { ok: true };
   };
 
@@ -1122,6 +1359,8 @@ export const App: React.FC = () => {
         priority: ticket.priority,
         reportedBy: hubUser?.displayName ?? ticket.reportedBy,
         estimatedCostEgp: ticket.estimatedCostEgp,
+        photoDataUrl: ticket.photoDataUrl,
+        assignedTo: ticket.assignedTo,
       });
       return;
     }
@@ -1139,6 +1378,13 @@ export const App: React.FC = () => {
   };
 
   const handleCycleTicketStatus = (ticketId: string) => {
+    if (
+      activeRole !== 'رئيس اتحاد الملاك' &&
+      activeRole !== 'أمين الصندوق' &&
+      activeRole !== 'عضو مجلس إدارة'
+    ) {
+      return;
+    }
     const nextMap: Record<
       MaintenanceTicket['status'],
       MaintenanceTicket['status']
@@ -1154,11 +1400,19 @@ export const App: React.FC = () => {
       }
       return;
     }
+    const today = getTodayIsoDate();
     updateActiveBuilding((b) => ({
       ...b,
-      tickets: b.tickets.map((t) =>
-        t.id === ticketId ? { ...t, status: nextMap[t.status] } : t
-      ),
+      tickets: b.tickets.map((t) => {
+        if (t.id !== ticketId) return t;
+        const nextStatus = nextMap[t.status];
+        return {
+          ...t,
+          status: nextStatus,
+          updatedAt: today,
+          closedAt: nextStatus === 'مغلقة' ? today : undefined,
+        };
+      }),
     }));
   };
 
@@ -1174,6 +1428,12 @@ export const App: React.FC = () => {
     if (!prev) {
       return { ok: false, error: 'البلاغ غير موجود.' };
     }
+    const today = getTodayIsoDate();
+    const enrichedTicket: MaintenanceTicket = {
+      ...ticket,
+      updatedAt: today,
+      closedAt: ticket.status === 'مغلقة' ? ticket.closedAt || today : undefined,
+    };
     const record = createOversightRecord({
       actorName,
       actionType: 'edit',
@@ -1183,23 +1443,26 @@ export const App: React.FC = () => {
       reason: cleanReason,
       summary: `تعديل بلاغ الصيانة ${ticket.ticketCode}: ${ticket.title}`,
       beforeSnapshot: prev,
-      afterSnapshot: ticket,
+      afterSnapshot: enrichedTicket,
     });
     const nextBuilding = appendOversightRecord(
       {
         ...activeBuilding,
-        tickets: activeBuilding.tickets.map((t) => (t.id === ticket.id ? ticket : t)),
+        tickets: activeBuilding.tickets.map((t) => (t.id === ticket.id ? enrichedTicket : t)),
       },
       record
     );
     replaceActiveBuilding(nextBuilding, ['governance', 'expenses']);
     if (isSparkLive && liveBuilding) {
       void sparkUpdateTicket(liveBuilding.id, ticket.id, {
-        title: ticket.title,
-        area: ticket.area,
-        priority: ticket.priority,
-        status: ticket.status,
-        estimatedCostEgp: ticket.estimatedCostEgp,
+        title: enrichedTicket.title,
+        area: enrichedTicket.area,
+        priority: enrichedTicket.priority,
+        status: enrichedTicket.status,
+        estimatedCostEgp: enrichedTicket.estimatedCostEgp,
+        assignedTo: enrichedTicket.assignedTo,
+        photoDataUrl: enrichedTicket.photoDataUrl,
+        closedAt: enrichedTicket.closedAt,
       });
     }
     return { ok: true };
@@ -1748,7 +2011,10 @@ export const App: React.FC = () => {
         activeDemoBuildingId={activeBuilding.id}
         activeRole={activeRole}
         onSelectDemoBuilding={handleSwitchBuilding}
-        onSelectRole={setActiveRole}
+        onSelectRole={(role) => {
+          setJoinedDemoScope(null);
+          setActiveRole(role);
+        }}
         onEnterDemo={() => {
           setIsLiveMode(false);
           setActiveScreen(
@@ -1773,252 +2039,315 @@ export const App: React.FC = () => {
       hubUserName={hubUser?.displayName}
       onSignOutLive={() => void handleSignOutLive()}
     >
-      {activeScreen === 'resident-home' && (
-        <ResidentHomeScreen
-          building={activeBuilding}
-          activeRole={activeRole}
-          selectedUnitId={selectedUnitId}
-          onSelectUnit={setSelectedUnitId}
-          onNavigate={setActiveScreen}
-          onOpenUnitStatement={handleOpenUnitStatement}
-          onOpenOwnerStatement={handleOpenOwnerStatement}
-          onSubmitPaymentProof={handleSubmitResidentPaymentProof}
-        />
-      )}
+      <Suspense
+        fallback={
+          <div className="p-8 text-center text-sm text-slate-500">
+            جارٍ تحميل الشاشة...
+          </div>
+        }
+      >
+        {activeScreen === 'resident-home' && (
+          <ResidentHomeScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            allowedUnitIds={allowedUnitIds}
+            selectedUnitId={selectedUnitId}
+            onSelectUnit={setSelectedUnitId}
+            onNavigate={setActiveScreen}
+            onOpenUnitStatement={handleOpenUnitStatement}
+            onOpenOwnerStatement={handleOpenOwnerStatement}
+            onSubmitPaymentProof={handleSubmitResidentPaymentProof}
+          />
+        )}
 
-      {activeScreen === 'onboarding-wizard' && (
-        <BuildingOnboardingWizardScreen
-          liveHubUser={hubUser}
-          onCreateBuildingLocal={handleAddBuildingDemo}
-          onLiveBuildingConfirmed={(createdLink) => {
-            void refreshHubBuildings();
-            if (createdLink) {
-              void handleOpenLiveBuilding(createdLink);
-            }
-          }}
-          onNavigate={setActiveScreen}
-        />
-      )}
+        {activeScreen === 'onboarding-wizard' && (
+          <BuildingOnboardingWizardScreen
+            liveHubUser={hubUser}
+            existingBuildingNames={existingBuildingNames}
+            onCreateBuildingLocal={handleAddBuildingDemo}
+            onLiveBuildingConfirmed={(createdLink) => {
+              void refreshHubBuildings();
+              if (createdLink) {
+                void handleOpenLiveBuilding(createdLink);
+              }
+            }}
+            onNavigate={setActiveScreen}
+          />
+        )}
 
-      {activeScreen === 'join-building' && (
-        <JoinBuildingScreen
-          buildings={buildings}
-          liveHubUser={hubUser}
-          initialBuildingId={pendingJoinBuildingId}
-          initialInviteCode={pendingJoinCode}
-          onJoinSuccess={({ buildingId, role, unitCode, isLive, sparkLink }) => {
-            if (isLive) {
+        {activeScreen === 'join-building' && (
+          <JoinBuildingScreen
+            buildings={buildings}
+            liveHubUser={hubUser}
+            initialBuildingId={pendingJoinBuildingId}
+            initialInviteCode={pendingJoinCode}
+            onJoinSuccess={({
+              buildingId,
+              role,
+              unitCode,
+              inviteCode,
+              fullName,
+              isLive,
+              sparkLink,
+            }) => {
+              if (isLive) {
+                setPendingJoinCode('');
+                setPendingJoinBuildingId('');
+                void refreshHubBuildings();
+                if (sparkLink) {
+                  void handleOpenLiveBuilding(sparkLink);
+                } else {
+                  setActiveScreen('login');
+                }
+                return;
+              }
+              // A5: Mark demo invite as consumed (single-use) and bind session to invited unit/owner
+              const normalizedCode = inviteCode?.trim().toUpperCase();
+              if (normalizedCode) {
+                const usedAt = getTodayIsoDate();
+                setBuildings((prev) =>
+                  prev.map((b) =>
+                    b.id === buildingId
+                      ? {
+                          ...b,
+                          invitations: b.invitations.map((inv) =>
+                            inv.code.trim().toUpperCase() === normalizedCode
+                              ? {
+                                  ...inv,
+                                  status: 'مستخدمة',
+                                  usedAt,
+                                  usedByName: fullName?.trim() || inv.inviteeName,
+                                }
+                              : inv
+                          ),
+                        }
+                      : b
+                  )
+                );
+              }
+              const targetBldg = buildings.find((b) => b.id === buildingId);
+              const targetUnit = targetBldg?.units.find((u) => u.code === unitCode);
+              setActiveBuildingId(buildingId);
+              setActiveRole(role);
+              setJoinedDemoScope({
+                buildingId,
+                unitId: targetUnit?.id,
+                ownerId: targetUnit?.ownerId || undefined,
+                fullName: fullName?.trim() || undefined,
+              });
+              if (targetUnit) {
+                setSelectedUnitId(targetUnit.id);
+                if (targetUnit.ownerId) setSelectedOwnerId(targetUnit.ownerId);
+              }
               setPendingJoinCode('');
               setPendingJoinBuildingId('');
-              void refreshHubBuildings();
-              if (sparkLink) {
-                void handleOpenLiveBuilding(sparkLink);
-              } else {
-                setActiveScreen('login');
-              }
-              return;
-            }
-            handleSwitchBuilding(buildingId);
-            setActiveRole(role);
-            const targetBldg = buildings.find((b) => b.id === buildingId);
-            const targetUnit = targetBldg?.units.find((u) => u.code === unitCode);
-            if (targetUnit) setSelectedUnitId(targetUnit.id);
-            setPendingJoinCode('');
-            setPendingJoinBuildingId('');
-            setActiveScreen(
-              role === 'مالك وحدة' || role === 'مستأجر' ? 'resident-home' : 'dashboard'
-            );
-          }}
-          onNavigate={setActiveScreen}
-        />
-      )}
+              setActiveScreen(
+                role === 'مالك وحدة' || role === 'مستأجر' ? 'resident-home' : 'dashboard'
+              );
+            }}
+            onNavigate={setActiveScreen}
+          />
+        )}
 
-      {activeScreen === 'building-switcher' && (
-        <BuildingSwitcherScreen
-          buildings={buildings}
-          activeBuildingId={activeBuilding.id}
-          isLiveMode={isLiveMode}
-          hubBuildings={hubBuildings}
-          onOpenLiveBuilding={(link) => void handleOpenLiveBuilding(link)}
-          onSwitchBuilding={handleSwitchBuilding}
-          onNavigate={setActiveScreen}
-          onAddBuildingDemo={handleAddBuildingDemo}
-        />
-      )}
+        {activeScreen === 'building-switcher' && (
+          <BuildingSwitcherScreen
+            buildings={buildings}
+            activeBuildingId={activeBuilding.id}
+            activeRole={activeRole}
+            isLiveMode={isLiveMode}
+            hubBuildings={hubBuildings}
+            onOpenLiveBuilding={(link) => void handleOpenLiveBuilding(link)}
+            onSwitchBuilding={handleSwitchBuilding}
+            onNavigate={setActiveScreen}
+            onAddBuildingDemo={handleAddBuildingDemo}
+            onRenameBuilding={handleRenameBuilding}
+            onArchiveBuilding={handleArchiveBuilding}
+          />
+        )}
 
-      {activeScreen === 'dashboard' && (
-        <DashboardScreen
-          building={activeBuilding}
-          onNavigate={setActiveScreen}
-          onOpenOwnerStatement={handleOpenOwnerStatement}
-          onOpenUnitStatement={handleOpenUnitStatement}
-        />
-      )}
+        {activeScreen === 'dashboard' && (
+          <DashboardScreen
+            building={activeBuilding}
+            onNavigate={setActiveScreen}
+            onOpenOwnerStatement={handleOpenOwnerStatement}
+            onOpenUnitStatement={handleOpenUnitStatement}
+          />
+        )}
 
-      {activeScreen === 'buildings' && (
-        <BuildingInfoScreen
-          building={activeBuilding}
-          activeRole={activeRole}
-          isLiveMode={isLiveMode}
-          onUpdateBuildingInfo={handleUpdateBuildingInfo}
-        />
-      )}
+        {activeScreen === 'buildings' && (
+          <BuildingInfoScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            isLiveMode={isLiveMode}
+            onUpdateBuildingInfo={handleUpdateBuildingInfo}
+          />
+        )}
 
-      {activeScreen === 'units' && (
-        <UnitsScreen
-          building={activeBuilding}
-          activeRole={activeRole}
-          isLiveMode={isLiveMode}
-          onAddUnit={handleAddUnit}
-          onUpdateUnit={handleUpdateUnit}
-          onDeleteUnit={handleDeleteUnit}
-          onOpenUnitStatement={handleOpenUnitStatement}
-          onOpenOwnerStatement={handleOpenOwnerStatement}
-        />
-      )}
+        {activeScreen === 'units' && (
+          <UnitsScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            isLiveMode={isLiveMode}
+            onAddUnit={handleAddUnit}
+            onUpdateUnit={handleUpdateUnit}
+            onDeleteUnit={handleDeleteUnit}
+            onRebalanceOwnershipShares={handleRebalanceOwnershipShares}
+            onOpenUnitStatement={handleOpenUnitStatement}
+            onOpenOwnerStatement={handleOpenOwnerStatement}
+          />
+        )}
 
-      {activeScreen === 'owners' && (
-        <OwnersScreen
-          building={activeBuilding}
-          activeRole={activeRole}
-          isLiveMode={isLiveMode}
-          onAddPerson={handleAddPerson}
-          onUpdatePerson={handleUpdatePerson}
-          onDeletePerson={handleDeletePerson}
-          onOpenOwnerStatement={handleOpenOwnerStatement}
-          onOpenUnitStatement={handleOpenUnitStatement}
-        />
-      )}
+        {activeScreen === 'owners' && (
+          <OwnersScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            isLiveMode={isLiveMode}
+            onAddPerson={handleAddPerson}
+            onUpdatePerson={handleUpdatePerson}
+            onDeletePerson={handleDeletePerson}
+            onOpenOwnerStatement={handleOpenOwnerStatement}
+            onOpenUnitStatement={handleOpenUnitStatement}
+          />
+        )}
 
-      {activeScreen === 'accounts' && (
-        <FinancialAccountsScreen
-          building={activeBuilding}
-          activeRole={activeRole}
-          onUpdateAccount={handleUpdateAccount}
-        />
-      )}
+        {activeScreen === 'accounts' && (
+          <FinancialAccountsScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            onUpdateAccount={handleUpdateAccount}
+          />
+        )}
 
-      {activeScreen === 'owner-statement' && (
-        <OwnerStatementScreen
-          building={activeBuilding}
-          selectedOwnerId={selectedOwnerId}
-          onSelectOwner={setSelectedOwnerId}
-          onOpenUnitStatement={handleOpenUnitStatement}
-        />
-      )}
+        {activeScreen === 'owner-statement' && (
+          <OwnerStatementScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            scopedOwnerId={scopedOwnerId}
+            selectedOwnerId={selectedOwnerId}
+            onSelectOwner={setSelectedOwnerId}
+            onOpenUnitStatement={handleOpenUnitStatement}
+          />
+        )}
 
-      {activeScreen === 'unit-statement' && (
-        <UnitStatementScreen
-          building={activeBuilding}
-          selectedUnitId={selectedUnitId}
-          onSelectUnit={setSelectedUnitId}
-          onOpenOwnerStatement={handleOpenOwnerStatement}
-        />
-      )}
+        {activeScreen === 'unit-statement' && (
+          <UnitStatementScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            allowedUnitIds={allowedUnitIds}
+            selectedUnitId={selectedUnitId}
+            onSelectUnit={setSelectedUnitId}
+            onOpenOwnerStatement={handleOpenOwnerStatement}
+          />
+        )}
 
-      {activeScreen === 'assessments' && (
-        <AssessmentsScreen
-          building={activeBuilding}
-          activeRole={activeRole}
-          isLiveMode={isLiveMode}
-          onCreateAssessmentRun={handleCreateAssessmentRun}
-          onSaveCustomDraft={handleSaveCustomDraft}
-          onPresidentEditCharge={handlePresidentEditCharge}
-          onPresidentDeleteCharge={handlePresidentDeleteCharge}
-        />
-      )}
+        {activeScreen === 'assessments' && (
+          <AssessmentsScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            isLiveMode={isLiveMode}
+            onCreateAssessmentRun={handleCreateAssessmentRun}
+            onSaveCustomDraft={handleSaveCustomDraft}
+            onPresidentEditCharge={handlePresidentEditCharge}
+            onPresidentDeleteCharge={handlePresidentDeleteCharge}
+          />
+        )}
 
-      {activeScreen === 'income-expenses' && (
-        <IncomeExpensesScreen
-          building={activeBuilding}
-          activeRole={activeRole}
-          isLiveMode={isLiveMode}
-          onAddEntry={handleAddIncomeExpense}
-          onReverseEntry={handleReverseIncomeExpense}
-          onPresidentEditEntry={handlePresidentEditIncomeExpense}
-          onPresidentDeleteEntry={handlePresidentDeleteIncomeExpense}
-          onApprovePendingExpense={handleApprovePendingExpense}
-          onRejectPendingExpense={handleRejectPendingExpense}
-          onUpsertBudgetLine={handleUpsertBudgetLine}
-          onDeleteBudgetLine={handleDeleteBudgetLine}
-        />
-      )}
+        {activeScreen === 'income-expenses' && (
+          <IncomeExpensesScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            isLiveMode={isLiveMode}
+            onAddEntry={handleAddIncomeExpense}
+            onReverseEntry={handleReverseIncomeExpense}
+            onPresidentEditEntry={handlePresidentEditIncomeExpense}
+            onPresidentDeleteEntry={handlePresidentDeleteIncomeExpense}
+            onApprovePendingExpense={handleApprovePendingExpense}
+            onRejectPendingExpense={handleRejectPendingExpense}
+            onUpsertBudgetLine={handleUpsertBudgetLine}
+            onDeleteBudgetLine={handleDeleteBudgetLine}
+          />
+        )}
 
-      {activeScreen === 'payments' && (
-        <PaymentsScreen
-          building={activeBuilding}
-          activeRole={activeRole}
-          isLiveMode={isLiveMode}
-          onApproveSubmissionDemo={handleApproveSubmissionDemo}
-          onRejectSubmissionDemo={handleRejectSubmissionDemo}
-          onReverseReceipt={handleReverseReceipt}
-          onPresidentDeleteSubmission={handlePresidentDeleteSubmission}
-          onPresidentDeleteReceipt={handlePresidentDeleteReceipt}
-        />
-      )}
+        {activeScreen === 'payments' && (
+          <PaymentsScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            isLiveMode={isLiveMode}
+            allowedUnitIds={allowedUnitIds}
+            currentActorUid={currentActorUid}
+            currentActorName={actorName}
+            currentActorOwnerId={scopedOwnerId}
+            onApproveSubmissionDemo={handleApproveSubmissionDemo}
+            onRejectSubmissionDemo={handleRejectSubmissionDemo}
+            onReverseReceipt={handleReverseReceipt}
+            onPresidentDeleteSubmission={handlePresidentDeleteSubmission}
+            onPresidentDeleteReceipt={handlePresidentDeleteReceipt}
+          />
+        )}
 
-      {activeScreen === 'maintenance' && (
-        <MaintenanceScreen
-          building={activeBuilding}
-          activeRole={activeRole}
-          isLiveMode={isLiveMode}
-          onAddTicket={handleAddTicket}
-          onCycleTicketStatus={handleCycleTicketStatus}
-          onEditTicket={handleEditTicket}
-          onDeleteTicket={handleDeleteTicket}
-        />
-      )}
+        {activeScreen === 'maintenance' && (
+          <MaintenanceScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            isLiveMode={isLiveMode}
+            onAddTicket={handleAddTicket}
+            onCycleTicketStatus={handleCycleTicketStatus}
+            onEditTicket={handleEditTicket}
+            onDeleteTicket={handleDeleteTicket}
+          />
+        )}
 
-      {activeScreen === 'suppliers' && (
-        <SuppliersInventoryScreen
-          building={activeBuilding}
-          activeRole={activeRole}
-          onAdjustInventory={handleAdjustInventory}
-          onUpsertSupplier={handleUpsertSupplier}
-          onDeleteSupplier={handleDeleteSupplier}
-          onUpsertInventory={handleUpsertInventory}
-          onDeleteInventory={handleDeleteInventory}
-        />
-      )}
+        {activeScreen === 'suppliers' && (
+          <SuppliersInventoryScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            onAdjustInventory={handleAdjustInventory}
+            onUpsertSupplier={handleUpsertSupplier}
+            onDeleteSupplier={handleDeleteSupplier}
+            onUpsertInventory={handleUpsertInventory}
+            onDeleteInventory={handleDeleteInventory}
+          />
+        )}
 
-      {activeScreen === 'meetings' && (
-        <MeetingsVotingScreen
-          building={activeBuilding}
-          activeRole={activeRole}
-          onCastVote={handleCastVote}
-          onUpsertMeeting={handleUpsertMeeting}
-          onDeleteMeeting={handleDeleteMeeting}
-        />
-      )}
+        {activeScreen === 'meetings' && (
+          <MeetingsVotingScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            onCastVote={handleCastVote}
+            onUpsertMeeting={handleUpsertMeeting}
+            onDeleteMeeting={handleDeleteMeeting}
+          />
+        )}
 
-      {activeScreen === 'invitations' && (
-        <InvitationsQrScreen
-          building={activeBuilding}
-          activeRole={activeRole}
-          isLiveMode={isLiveMode}
-          onAddInvitation={handleAddInvitation}
-          onDeleteInvitation={handleDeleteInvitation}
-        />
-      )}
+        {activeScreen === 'invitations' && (
+          <InvitationsQrScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            isLiveMode={isLiveMode}
+            onAddInvitation={handleAddInvitation}
+            onDeleteInvitation={handleDeleteInvitation}
+          />
+        )}
 
-      {activeScreen === 'reports' && (
-        <ReportsCenterScreen building={activeBuilding} isLiveMode={isLiveMode} />
-      )}
+        {activeScreen === 'reports' && (
+          <ReportsCenterScreen building={activeBuilding} isLiveMode={isLiveMode} />
+        )}
 
-      {activeScreen === 'settings' && (
-        <SettingsMembershipScreen
-          building={activeBuilding}
-          activeRole={activeRole}
-          isLiveMode={isLiveMode}
-          onChangeDefaultMethod={handleChangeDefaultMethod}
-          onChangeBankOverdraftPolicy={handleChangeBankOverdraftPolicy}
-          onUpdateExpenseApprovalPolicy={handleUpdateExpenseApprovalPolicy}
-          onChangeAutoApplyAdvanceCredits={handleChangeAutoApplyAdvanceCredits}
-          onToggleMemberStatus={handleToggleMemberStatus}
-          onChangeMemberRole={handleChangeMemberRole}
-          onReviewOversight={handleReviewOversight}
-        />
-      )}
+        {activeScreen === 'settings' && (
+          <SettingsMembershipScreen
+            building={activeBuilding}
+            activeRole={activeRole}
+            isLiveMode={isLiveMode}
+            onChangeDefaultMethod={handleChangeDefaultMethod}
+            onChangeBankOverdraftPolicy={handleChangeBankOverdraftPolicy}
+            onUpdateExpenseApprovalPolicy={handleUpdateExpenseApprovalPolicy}
+            onChangeAutoApplyAdvanceCredits={handleChangeAutoApplyAdvanceCredits}
+            onToggleMemberStatus={handleToggleMemberStatus}
+            onChangeMemberRole={handleChangeMemberRole}
+            onReviewOversight={handleReviewOversight}
+          />
+        )}
+      </Suspense>
     </Layout>
   );
 };

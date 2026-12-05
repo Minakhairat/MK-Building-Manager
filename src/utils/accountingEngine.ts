@@ -846,6 +846,18 @@ export function reverseIncomeExpenseEntry(
   reversalEntry: ExpenseIncomeEntry;
   replacementEntry?: ExpenseIncomeEntry;
 }> {
+  const actorRoleCheck = payload.actorRole ?? 'أمين الصندوق';
+  if (
+    actorRoleCheck !== 'رئيس اتحاد الملاك' &&
+    actorRoleCheck !== 'أمين الصندوق'
+  ) {
+    return {
+      ok: false,
+      code: 'ROLE_DENIED',
+      error: 'فقط رئيس اتحاد الملاك أو أمين الصندوق يملك صلاحية عكس أو تسوية القيود المالية.',
+    };
+  }
+
   const original = building.incomeExpenses.find(
     (e) => e.id === payload.originalEntryId
   );
@@ -1008,8 +1020,25 @@ export function approvePaymentSubmission(
     submissionId: string;
     issuedAt?: string;
     issuedBy: string;
+    approverRole?: DemoRole | string;
+    approverUid?: string;
+    approverName?: string;
+    approverOwnerId?: string;
   }
 ): DomainResult<Receipt> {
+  // A1: Strictly restrict payment approval to Association President and Treasurer
+  const effectiveRole = payload.approverRole ?? 'أمين الصندوق';
+  if (
+    effectiveRole !== 'رئيس اتحاد الملاك' &&
+    effectiveRole !== 'أمين الصندوق'
+  ) {
+    return {
+      ok: false,
+      code: 'ROLE_DENIED',
+      error: 'فقط رئيس اتحاد الملاك أو أمين الصندوق يملك صلاحية اعتماد طلبات السداد وإصدار الإيصالات.',
+    };
+  }
+
   const sub = building.paymentSubmissions.find(
     (s) => s.id === payload.submissionId
   );
@@ -1025,6 +1054,34 @@ export function approvePaymentSubmission(
       ok: false,
       code: 'SUBMISSION_ALREADY_PROCESSED',
       error: 'تمت معالجة طلب السداد مسبقاً ولا يمكن اعتماده مرة أخرى.',
+    };
+  }
+
+  // A4: Strict Separation of Duties — submitter cannot approve their own payment proof
+  const sameUid =
+    Boolean(sub.submittedByUid) &&
+    Boolean(payload.approverUid) &&
+    sub.submittedByUid === payload.approverUid;
+  const sameRole =
+    Boolean(sub.submittedByRole) &&
+    Boolean(payload.approverRole) &&
+    sub.submittedByRole === payload.approverRole;
+  const sameOwner =
+    Boolean(payload.approverOwnerId) &&
+    Boolean(sub.ownerId) &&
+    payload.approverOwnerId === sub.ownerId;
+  const sameName =
+    Boolean(sub.submittedByName) &&
+    Boolean(payload.approverName) &&
+    sub.submittedByName!.trim().toLowerCase() ===
+      payload.approverName!.trim().toLowerCase();
+
+  if (sameUid || sameRole || sameOwner || sameName) {
+    return {
+      ok: false,
+      code: 'SEPARATION_OF_DUTIES_VIOLATION',
+      error:
+        'فصل المهام: لا يمكن لمن رفع إثبات السداد (أو مالك نفس الوحدة) اعتماد الطلب بنفسه. يجب اعتماده من مسؤول مالي مختلف (رئيس الاتحاد أو أمين الصندوق).',
     };
   }
 
@@ -1158,6 +1215,18 @@ export function reverseReceipt(
   reversalReceipt: Receipt;
   reversedAllocationIds: string[];
 }> {
+  const actorRoleCheck = payload.actorRole ?? 'أمين الصندوق';
+  if (
+    actorRoleCheck !== 'رئيس اتحاد الملاك' &&
+    actorRoleCheck !== 'أمين الصندوق'
+  ) {
+    return {
+      ok: false,
+      code: 'ROLE_DENIED',
+      error: 'فقط رئيس اتحاد الملاك أو أمين الصندوق يملك صلاحية عكس الإيصالات الصادرة.',
+    };
+  }
+
   const original = building.receipts.find((r) => r.id === payload.receiptId);
   if (!original) {
     return {
@@ -1316,10 +1385,25 @@ export function reverseReceipt(
     reason
   );
 
+  // C1: Reopen linked payment submission back to 'قيد المراجعة' when its receipt is reversed
+  const nextSubmissions = original.submissionId
+    ? building.paymentSubmissions.map((s) =>
+        s.id === original.submissionId
+          ? {
+              ...s,
+              status: 'قيد المراجعة' as const,
+              reopenedFromReversalId: reversalReceipt.id,
+              rejectionReason: undefined,
+            }
+          : s
+      )
+    : building.paymentSubmissions;
+
   return {
     ok: true,
     building: {
       ...building,
+      paymentSubmissions: nextSubmissions,
       receipts: nextReceipts,
       paymentAllocations: nextAllocations,
       auditLog: [auditEvent, ...building.auditLog],

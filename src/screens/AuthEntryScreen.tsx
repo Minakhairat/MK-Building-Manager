@@ -18,16 +18,19 @@ import {
   signInWithHubGoogle,
   signOutHub,
   signUpWithHubEmail,
+  translateFirebaseAuthError,
   type HubUserProfile,
 } from '../services/hubAuthService';
 import type { HubBuildingLink } from '../services/hubDirectoryService';
 
+const EMAIL_AUTH_ENABLED = import.meta.env.VITE_ENABLE_EMAIL_AUTH === 'true';
+
 const DEMO_ROLES: Array<{ role: DemoRole; desc: string }> = [
   { role: 'رئيس اتحاد الملاك', desc: 'صلاحيات الإدارة الكاملة، الاعتماد، التصويت، ودعوات الـ QR' },
   { role: 'أمين الصندوق', desc: 'مراجعة إثباتات السداد، إصدار الإيصالات، والخزنة والميزانية' },
-  { role: 'عضو مجلس إدارة', desc: 'متابعة التقارير والصيانة والموردين والجمعية العمومية' },
-  { role: 'مالك وحدة', desc: 'واجهة «ملخصي» المبسطة، كشف الحساب المجمّع، وإرسال إثبات السداد' },
-  { role: 'مستأجر', desc: 'مستحقات التشغيل وإيصالاته فقط مع عزل كامل لحسابات المالك والاحتياطي' },
+  { role: 'عضو مجلس إدارة', desc: 'متابعة التقارير والصيانة والموردين والجمعية العمومية (قراءة ورقابة)' },
+  { role: 'مالك وحدة', desc: 'وحداته فقط: كشف الحساب المجمّع، إيصالاته، إرسال إثبات السداد، والتصويت' },
+  { role: 'مستأجر', desc: 'وحدته المؤجّرة فقط: مستحقات التشغيل وإيصالاته، بعزل كامل عن المالك والاحتياطي وخزينة العمارة' },
 ];
 
 interface AuthEntryScreenProps {
@@ -83,25 +86,34 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
     e.preventDefault();
     setAuthError(null);
     setAuthMessage(null);
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
+      setAuthError('يرجى إدخال بريد إلكتروني صحيح.');
+      return;
+    }
+    if (authSubMode === 'signup' && fullName.trim().length < 2) {
+      setAuthError('يرجى إدخال الاسم الكامل (حرفين على الأقل).');
+      return;
+    }
+    if (authSubMode !== 'reset' && password.length < 8) {
+      setAuthError('كلمة المرور يجب أن تكون 8 أحرف على الأقل.');
+      return;
+    }
     setBusy(true);
     try {
       if (authSubMode === 'signup') {
-        if (password.length < 8) {
-          setAuthError('كلمة المرور يجب أن تكون 8 أحرف على الأقل.');
-          return;
-        }
-        await signUpWithHubEmail({ fullName, email, password });
+        await signUpWithHubEmail({ fullName, email: trimmedEmail, password });
         setAuthMessage(
           'تم إنشاء حسابك بنجاح! أرسلنا رسالة تأكيد إلى بريدك الإلكتروني — يرجى تفعيله قبل فتح العمارات.'
         );
       } else if (authSubMode === 'reset') {
-        await requestHubPasswordReset(email);
+        await requestHubPasswordReset(trimmedEmail);
         setAuthMessage('تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني.');
       } else {
-        await signInWithHubEmail(email, password);
+        await signInWithHubEmail(trimmedEmail, password);
       }
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'تعذر إتمام عملية الدخول.');
+      setAuthError(translateFirebaseAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -114,7 +126,7 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
     try {
       await signInWithHubGoogle();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول بحساب Google.');
+      setAuthError(translateFirebaseAuthError(err));
     } finally {
       setBusy(false);
     }
@@ -342,104 +354,102 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                   </button>
                 </div>
 
-                <details className="border border-slate-200 rounded-xl bg-white p-4">
-                  <summary className="text-xs font-semibold text-slate-700 cursor-pointer select-none">
-                    أو الدخول بالبريد الإلكتروني وكلمة المرور
-                  </summary>
-                  <div className="pt-4 space-y-3.5">
-                    <form onSubmit={handleEmailAuth} className="space-y-3.5">
-                      {authSubMode === 'signup' && (
+                {EMAIL_AUTH_ENABLED && (
+                  <details className="border border-slate-200 rounded-xl bg-white p-4">
+                    <summary className="text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                      أو الدخول بالبريد الإلكتروني وكلمة المرور
+                    </summary>
+                    <div className="pt-4 space-y-3.5">
+                      <form onSubmit={handleEmailAuth} noValidate className="space-y-3.5">
+                        {authSubMode === 'signup' && (
+                          <label className="block space-y-1">
+                            <span className="text-xs font-medium text-slate-700">الاسم الكامل</span>
+                            <input
+                              type="text"
+                              value={fullName}
+                              onChange={(e) => setFullName(e.target.value)}
+                              placeholder="مثال: م. أحمد محمود"
+                              className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm"
+                            />
+                          </label>
+                        )}
+
                         <label className="block space-y-1">
-                          <span className="text-xs font-medium text-slate-700">الاسم الكامل</span>
-                          <input
-                            type="text"
-                            required
-                            value={fullName}
-                            onChange={(e) => setFullName(e.target.value)}
-                            placeholder="مثال: م. أحمد محمود"
-                            className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm"
-                          />
+                          <span className="text-xs font-medium text-slate-700">البريد الإلكتروني</span>
+                          <div className="relative">
+                            <Mail className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
+                            <input
+                              type="email"
+                              dir="ltr"
+                              value={email}
+                              onChange={(e) => setEmail(e.target.value)}
+                              placeholder="name@example.com"
+                              className="w-full pr-10 pl-3.5 py-2.5 border border-slate-200 rounded-lg text-sm"
+                            />
+                          </div>
                         </label>
-                      )}
 
-                      <label className="block space-y-1">
-                        <span className="text-xs font-medium text-slate-700">البريد الإلكتروني</span>
-                        <div className="relative">
-                          <Mail className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
-                          <input
-                            type="email"
-                            required
-                            dir="ltr"
-                            value={email}
-                            onChange={(e) => setEmail(e.target.value)}
-                            placeholder="name@example.com"
-                            className="w-full pr-10 pl-3.5 py-2.5 border border-slate-200 rounded-lg text-sm"
-                          />
-                        </div>
-                      </label>
+                        {authSubMode !== 'reset' && (
+                          <label className="block space-y-1">
+                            <span className="text-xs font-medium text-slate-700">كلمة المرور</span>
+                            <input
+                              type="password"
+                              dir="ltr"
+                              value={password}
+                              onChange={(e) => setPassword(e.target.value)}
+                              placeholder="••••••••"
+                              className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm"
+                            />
+                          </label>
+                        )}
 
-                      {authSubMode !== 'reset' && (
-                        <label className="block space-y-1">
-                          <span className="text-xs font-medium text-slate-700">كلمة المرور</span>
-                          <input
-                            type="password"
-                            required
-                            dir="ltr"
-                            minLength={8}
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            placeholder="••••••••"
-                            className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm"
-                          />
-                        </label>
-                      )}
-
-                      <button
-                        type="submit"
-                        disabled={busy}
-                        className="w-full py-2.5 bg-slate-900 text-white text-sm font-semibold rounded-lg hover:bg-slate-800 disabled:opacity-50"
-                      >
-                        {busy
-                          ? 'جارٍ التنفيذ...'
-                          : authSubMode === 'signup'
-                            ? 'إنشاء حساب جديد'
-                            : authSubMode === 'reset'
-                              ? 'إرسال رابط استعادة كلمة المرور'
-                              : 'تسجيل الدخول بالبريد'}
-                      </button>
-                    </form>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1">
-                      {authSubMode === 'signin' ? (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => setAuthSubMode('signup')}
-                            className="inline-flex items-center gap-1 text-teal-700 font-semibold hover:underline"
-                          >
-                            <UserPlus className="w-3.5 h-3.5" />
-                            <span>ليس لديك حساب؟ أنشئ حسابًا جديدًا</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setAuthSubMode('reset')}
-                            className="hover:underline"
-                          >
-                            نسيت كلمة المرور؟
-                          </button>
-                        </>
-                      ) : (
                         <button
-                          type="button"
-                          onClick={() => setAuthSubMode('signin')}
-                          className="text-teal-700 font-semibold hover:underline"
+                          type="submit"
+                          disabled={busy}
+                          className="w-full py-2.5 bg-slate-900 text-white text-sm font-semibold rounded-lg hover:bg-slate-800 disabled:opacity-50"
                         >
-                          لديك حساب بالفعل؟ تسجيل الدخول
+                          {busy
+                            ? 'جارٍ التنفيذ...'
+                            : authSubMode === 'signup'
+                              ? 'إنشاء حساب جديد'
+                              : authSubMode === 'reset'
+                                ? 'إرسال رابط استعادة كلمة المرور'
+                                : 'تسجيل الدخول بالبريد'}
                         </button>
-                      )}
+                      </form>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1">
+                        {authSubMode === 'signin' ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setAuthSubMode('signup')}
+                              className="inline-flex items-center gap-1 text-teal-700 font-semibold hover:underline"
+                            >
+                              <UserPlus className="w-3.5 h-3.5" />
+                              <span>ليس لديك حساب؟ أنشئ حسابًا جديدًا</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setAuthSubMode('reset')}
+                              className="hover:underline"
+                            >
+                              نسيت كلمة المرور؟
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setAuthSubMode('signin')}
+                            className="text-teal-700 font-semibold hover:underline"
+                          >
+                            لديك حساب بالفعل؟ تسجيل الدخول
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </details>
+                  </details>
+                )}
               </div>
             )}
           </div>
@@ -447,7 +457,11 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
 
         {/* INTERACTIVE DEMO TAB */}
         {entryTab === 'demo' && (
-          <div className="space-y-6">
+          <div className="space-y-5">
+            <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 leading-relaxed">
+              <span className="font-bold">تنبيه وضع المعاينة:</span>{' '}
+              بيانات المعاينة لا تُحفظ وتُفقد عند إعادة التحميل. لحفظ بيانات عمارتك بشكل دائم ومجاني، اختر تبويب «التشغيل الحي» وسجّل الدخول بحساب Google.
+            </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="space-y-3">
                 <h2 className="font-display text-sm font-bold text-slate-900">
@@ -484,6 +498,7 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                   {demoBuildings.map((b) => {
                     const selected = b.id === activeDemoBuildingId;
                     const summary = computeBuildingSummary(b);
+                    const hideLiquidity = activeRole === 'مالك وحدة' || activeRole === 'مستأجر';
                     return (
                       <button
                         key={b.id}
@@ -498,10 +513,15 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                             {b.name}
                           </div>
                           <div className="text-xs text-slate-500 mt-0.5">
-                            {b.city} · {b.units.length} وحدات · السيولة{' '}
-                            <span className="font-mono-num">
-                              {formatEgp(summary.totalLiquidity)}
-                            </span>
+                            {b.city} · {b.units.length} وحدات
+                            {!hideLiquidity && (
+                              <>
+                                {' · '}السيولة{' '}
+                                <span className="font-mono-num">
+                                  {formatEgp(summary.totalLiquidity)}
+                                </span>
+                              </>
+                            )}
                           </div>
                         </div>
                         {selected && <Check className="w-4 h-4 text-teal-700 shrink-0 mt-0.5" />}

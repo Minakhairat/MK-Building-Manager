@@ -42,6 +42,79 @@ export function isCanonicalPeriod(value: string): boolean {
 }
 
 /**
+ * D5: Egyptian mobile & landline validator.
+ * Accepts 010/011/012/015 (11 digits), +201... / 00201..., or Egyptian landlines (02/03/0xx 9-10 digits).
+ */
+export function validateEgyptianPhone(
+  raw: string,
+  options?: { required?: boolean }
+): { ok: boolean; normalized: string; error?: string } {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed || trimmed === '—') {
+    if (options?.required) {
+      return {
+        ok: false,
+        normalized: '',
+        error: 'يرجى إدخال رقم هاتف مصري صحيح (مثال: 01012345678).',
+      };
+    }
+    return { ok: true, normalized: '' };
+  }
+  // Convert Arabic-Indic digits to ASCII digits
+  const ascii = trimmed.replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
+  const digitsOnly = ascii.replace(/[\s\-().]/g, '');
+  let local = digitsOnly;
+  if (local.startsWith('+20')) {
+    local = `0${local.slice(3)}`;
+  } else if (local.startsWith('0020')) {
+    local = `0${local.slice(4)}`;
+  } else if (local.startsWith('20') && local.length === 12) {
+    local = `0${local.slice(2)}`;
+  }
+
+  const isMobile = /^01[0125]\d{8}$/.test(local);
+  const isLandline = /^0[2-9]\d{7,8}$/.test(local);
+  if (!isMobile && !isLandline) {
+    return {
+      ok: false,
+      normalized: trimmed,
+      error: 'رقم الهاتف غير صالح. أدخل رقم موبايل مصري من 11 رقماً يبدأ بـ 010 أو 011 أو 012 أو 015 (أو رقم أرضي مصري).',
+    };
+  }
+  return { ok: true, normalized: local };
+}
+
+/**
+ * C4: Exact string-based decimal parser to scaled BigInt without floating-point drift.
+ * Example: parseDecimalToScaledBigInt(11.2, 4) -> 112000n (exact cm² for m²).
+ */
+export function parseDecimalToScaledBigInt(
+  value: number | string,
+  decimals = 4
+): bigint {
+  const scale = 10n ** BigInt(decimals);
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return 0n;
+    // Normalize IEEE-754 noise via fixed decimal precision before string splitting
+    const str = Number(value.toPrecision(12)).toFixed(decimals);
+    const [whole, frac = ''] = str.split('.');
+    return BigInt(whole) * scale + BigInt(frac.padEnd(decimals, '0').slice(0, decimals));
+  }
+  const clean = String(value ?? '').trim();
+  const match = /^\+?(\d+)(?:\.(\d+))?$/.exec(clean);
+  if (!match) return 0n;
+  const whole = BigInt(match[1]);
+  const frac = (match[2] ?? '').padEnd(decimals, '0').slice(0, decimals);
+  return whole * scale + BigInt(frac || '0');
+}
+
+export function formatCleanDecimal(value: number, maxDecimals = 2): string {
+  if (!Number.isFinite(value)) return '0';
+  const rounded = Number(value.toFixed(maxDecimals));
+  return String(rounded);
+}
+
+/**
  * Exact decimal parser to integer minor units (piasters: 1 EGP = 100 piasters).
  * Avoids floating-point multiplication drift (e.g., 19.99 * 100).
  */
@@ -523,6 +596,8 @@ export function computeBuildingSummary(building: BuildingData) {
     totalLiquidityMinor,
     totalBilled: minorToEgp(totalBilledMinor),
     totalBilledMinor,
+    settledBilled: minorToEgp(settledBilledMinor),
+    settledBilledMinor,
     totalCollected: minorToEgp(totalCollectedMinor),
     totalCollectedMinor,
     totalArrears: minorToEgp(grossReceivablesMinor),
@@ -828,14 +903,14 @@ export function evaluateAllocation(
     };
   }
 
-  // Compute exact integer scaled weights (BigInt-safe)
+  // C4: Compute exact integer scaled weights (BigInt-safe, 1 m² = 10,000 cm², 0.0001% precision)
   const scaledWeights: bigint[] = units.map((u) => {
     if (method === 'equal') return 1n;
-    if (method === 'area') return BigInt(Math.round(u.areaSqm * 100));
-    if (method === 'ownership') return BigInt(Math.round(u.ownershipSharePct * 100));
-    // 'actual': occupied = 1.0x area, vacant = 0.7x area
-    const factor = u.status === 'شاغرة' ? 70 : 100;
-    return BigInt(Math.round(u.areaSqm * factor));
+    if (method === 'area') return parseDecimalToScaledBigInt(u.areaSqm, 4);
+    if (method === 'ownership') return parseDecimalToScaledBigInt(u.ownershipSharePct, 4);
+    // 'actual': occupied = 1.0x area, vacant = 0.7x area (exact integer multiply)
+    const areaCm2 = parseDecimalToScaledBigInt(u.areaSqm, 4);
+    return u.status === 'شاغرة' ? areaCm2 * 7n : areaCm2 * 10n;
   });
 
   const weightSum = scaledWeights.reduce((acc, w) => acc + w, 0n);
@@ -902,15 +977,19 @@ export function evaluateAllocation(
 
   const rows: AllocationPreviewRow[] = units.map((u, i) => {
     const owner = building.people.find((p) => p.id === u.ownerId);
-    const weightedSqm = u.status === 'شاغرة' ? +(u.areaSqm * 0.7).toFixed(2) : u.areaSqm;
+    const cleanArea = formatCleanDecimal(u.areaSqm, 2);
+    const weightedSqm = formatCleanDecimal(
+      u.status === 'شاغرة' ? u.areaSqm * 0.7 : u.areaSqm,
+      2
+    );
     const weightLabel =
       method === 'equal'
         ? '1 حصة متساوية'
         : method === 'area'
-          ? `${u.areaSqm} م²`
+          ? `${cleanArea} م²`
           : method === 'ownership'
-            ? `${u.ownershipSharePct.toFixed(1)}%`
-            : `${u.areaSqm} م² (${u.status} · وزن ${weightedSqm} م²)`;
+            ? `${formatCleanDecimal(u.ownershipSharePct, 2)}%`
+            : `${cleanArea} م² (${u.status} · وزن ${weightedSqm} م²)`;
     const sharePct =
       (Number(scaledWeights[i]) / Number(weightSum)) * 100;
     return {
@@ -1133,6 +1212,12 @@ export interface BudgetVarianceSummary {
   totalActualEgp: number;
   totalVarianceMinor: number;
   totalVarianceEgp: number;
+  /** C2: Separate gross savings (sum of positive row variances) so overruns are never masked */
+  totalSavingsMinor: number;
+  totalSavingsEgp: number;
+  /** C2: Separate gross overrun (sum of absolute negative row variances) */
+  totalOverrunMinor: number;
+  totalOverrunEgp: number;
   utilizationPct: number;
   overrunCount: number;
   warningCount: number;
@@ -1215,6 +1300,14 @@ export function computeBudgetVariance(
   const totalPlannedMinor = rows.reduce((s, r) => s + r.plannedMinor, 0);
   const totalActualMinor = rows.reduce((s, r) => s + r.actualMinor, 0);
   const totalVarianceMinor = totalPlannedMinor - totalActualMinor;
+  const totalSavingsMinor = rows.reduce(
+    (s, r) => s + (r.varianceMinor > 0 ? r.varianceMinor : 0),
+    0
+  );
+  const totalOverrunMinor = rows.reduce(
+    (s, r) => s + (r.varianceMinor < 0 ? -r.varianceMinor : 0),
+    0
+  );
   const utilizationPct =
     totalPlannedMinor > 0 ? (totalActualMinor / totalPlannedMinor) * 100 : 0;
 
@@ -1227,6 +1320,10 @@ export function computeBudgetVariance(
     totalActualEgp: minorToEgp(totalActualMinor),
     totalVarianceMinor,
     totalVarianceEgp: minorToEgp(totalVarianceMinor),
+    totalSavingsMinor,
+    totalSavingsEgp: minorToEgp(totalSavingsMinor),
+    totalOverrunMinor,
+    totalOverrunEgp: minorToEgp(totalOverrunMinor),
     utilizationPct,
     overrunCount: rows.filter(
       (r) => r.status === 'overrun' || r.status === 'unbudgeted'

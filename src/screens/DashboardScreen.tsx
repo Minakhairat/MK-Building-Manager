@@ -62,13 +62,16 @@ export const DashboardScreen: React.FC<{
     {
       label: 'إجمالي السيولة المتاحة',
       value: formatEgp(summary.totalLiquidity),
-      hint: `نسبة التحصيل ${formatPct(summary.collectionRatePct)}`,
+      hint: `نسبة التحصيل ${formatPct(summary.collectionRatePct)} (${formatEgp(summary.settledBilled)} ÷ ${formatEgp(summary.totalBilled)})`,
       accent: true,
     },
     {
       label: 'التحصيلات المعتمدة',
       value: formatEgp(summary.totalCollected),
-      hint: `من أصل ${formatEgp(summary.totalBilled)} مطالبات`,
+      hint:
+        summary.totalAdvanceCredits > 0
+          ? `مسدد من المطالبات: ${formatEgp(summary.settledBilled)} · دفعات مقدمة (2100): ${formatEgp(summary.totalAdvanceCredits)}`
+          : `مسدد من أصل ${formatEgp(summary.totalBilled)} مطالبات`,
       accent: false,
     },
     {
@@ -82,7 +85,7 @@ export const DashboardScreen: React.FC<{
       value: formatEgp(summary.totalArrears),
       hint:
         summary.totalAdvanceCredits > 0
-          ? `دفعات مقدمة (2100): ${formatEgp(summary.totalAdvanceCredits)} · ${summary.pendingPaymentsCount} قيد المراجعة`
+          ? `دفعات مقدمة مستبعدة من نسبة التحصيل: ${formatEgp(summary.totalAdvanceCredits)}`
           : `${summary.pendingPaymentsCount} طلب سداد قيد المراجعة`,
       accent: false,
     },

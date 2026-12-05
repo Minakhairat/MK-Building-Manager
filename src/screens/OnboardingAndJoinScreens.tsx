@@ -12,6 +12,7 @@ import {
   Terminal,
 } from 'lucide-react';
 import type { BuildingData, DemoRole, ScreenId } from '../types';
+import { getTodayIsoDate } from '../utils/calculations';
 import { copyShareText } from '../utils/whatsappShare';
 import type { HubUserProfile } from '../services/hubAuthService';
 import { getHubPlatformIdToken } from '../services/hubAuthService';
@@ -38,6 +39,7 @@ import type { HubBuildingLink } from '../services/hubDirectoryService';
 
 export const BuildingOnboardingWizardScreen: React.FC<{
   liveHubUser?: HubUserProfile | null;
+  existingBuildingNames?: string[];
   onCreateBuildingLocal: (payload: {
     name: string;
     city: string;
@@ -48,7 +50,13 @@ export const BuildingOnboardingWizardScreen: React.FC<{
   }) => void;
   onLiveBuildingConfirmed?: (createdLink?: HubBuildingLink) => void;
   onNavigate: (screen: ScreenId) => void;
-}> = ({ liveHubUser, onCreateBuildingLocal, onLiveBuildingConfirmed, onNavigate }) => {
+}> = ({
+  liveHubUser,
+  existingBuildingNames = [],
+  onCreateBuildingLocal,
+  onLiveBuildingConfirmed,
+  onNavigate,
+}) => {
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
   const [name, setName] = useState('');
   const [city, setCity] = useState('القاهرة');
@@ -58,6 +66,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
   const [mode, setMode] = useState<'spark-live' | 'sovereign-blaze' | 'spark-sandbox'>(
     liveHubUser ? 'spark-live' : 'sovereign-blaze'
   );
+  const [fieldErrors, setFieldErrors] = useState<{ name?: string; city?: string; step2?: string }>({});
 
   // 3 independent owner sovereignty acknowledgments
   const [ackOwnerDb, setAckOwnerDb] = useState(false);
@@ -95,11 +104,28 @@ export const BuildingOnboardingWizardScreen: React.FC<{
 
   const cloudShellCommand = `./ops/mk-tenant-bootstrap.sh --project-id ${sanitizedSlug} --region europe-west3 --mode ${mode}`;
 
-  const canProceedStep1 = name.trim().length >= 2 && city.trim().length >= 2;
+  const validateStep1 = (): boolean => {
+    const errs: { name?: string; city?: string } = {};
+    const cleanName = name.trim();
+    if (cleanName.length < 2) {
+      errs.name = 'يرجى إدخال اسم العمارة أو البرج (حرفين على الأقل).';
+    } else if (
+      existingBuildingNames.some((n) => n.trim().toLowerCase() === cleanName.toLowerCase())
+    ) {
+      errs.name = 'توجد عمارة بنفس هذا الاسم بالفعل في حسابك. يرجى اختيار اسم مختلف.';
+    }
+    if (city.trim().length < 2) {
+      errs.city = 'يرجى إدخال اسم المدينة (حرفين على الأقل).';
+    }
+    setFieldErrors(errs);
+    return Object.keys(errs).length === 0;
+  };
+
   const canProceedStep2 = ackOwnerDb && ackZeroPlatformAccess && ackIndependentBilling;
 
   const handleInstantSparkCreate = async () => {
     setWizardError(null);
+    if (!validateStep1()) return;
     if (!liveHubUser) {
       onCreateBuildingLocal({
         name: name.trim(),
@@ -253,19 +279,35 @@ export const BuildingOnboardingWizardScreen: React.FC<{
               <input
                 type="text"
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (fieldErrors.name) setFieldErrors((p) => ({ ...p, name: undefined }));
+                }}
                 placeholder="مثال: برج النيل السكني أو عمارة 14 الياسمين"
-                className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg"
+                className={`w-full px-3.5 py-2.5 border rounded-lg ${
+                  fieldErrors.name ? 'border-rose-400 bg-rose-50/30' : 'border-slate-200'
+                }`}
               />
+              {fieldErrors.name && (
+                <p className="text-xs text-rose-700 pt-0.5">{fieldErrors.name}</p>
+              )}
             </label>
             <label className="space-y-1">
               <span className="text-xs font-medium text-slate-700">المدينة *</span>
               <input
                 type="text"
                 value={city}
-                onChange={(e) => setCity(e.target.value)}
-                className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg"
+                onChange={(e) => {
+                  setCity(e.target.value);
+                  if (fieldErrors.city) setFieldErrors((p) => ({ ...p, city: undefined }));
+                }}
+                className={`w-full px-3.5 py-2.5 border rounded-lg ${
+                  fieldErrors.city ? 'border-rose-400 bg-rose-50/30' : 'border-slate-200'
+                }`}
               />
+              {fieldErrors.city && (
+                <p className="text-xs text-rose-700 pt-0.5">{fieldErrors.city}</p>
+              )}
             </label>
             <label className="space-y-1">
               <span className="text-xs font-medium text-slate-700">الحي / المنطقة</span>
@@ -348,7 +390,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
             {mode === 'spark-live' ? (
               <button
                 type="button"
-                disabled={!canProceedStep1 || wizardBusy}
+                disabled={wizardBusy}
                 onClick={() => void handleInstantSparkCreate()}
                 className="inline-flex items-center gap-2 px-5 py-2.5 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800 disabled:opacity-40"
               >
@@ -358,9 +400,10 @@ export const BuildingOnboardingWizardScreen: React.FC<{
             ) : (
               <button
                 type="button"
-                disabled={!canProceedStep1}
-                onClick={() => setStep(2)}
-                className="inline-flex items-center gap-2 px-5 py-2.5 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800 disabled:opacity-40"
+                onClick={() => {
+                  if (validateStep1()) setStep(2);
+                }}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800"
               >
                 <span>التالي: ميثاق استقلالية البيانات</span>
                 <ArrowLeft className="w-4 h-4" />
@@ -431,6 +474,12 @@ export const BuildingOnboardingWizardScreen: React.FC<{
             ))}
           </div>
 
+          {fieldErrors.step2 && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+              {fieldErrors.step2}
+            </div>
+          )}
+
           {wizardError && (
             <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
               {wizardError}
@@ -448,8 +497,18 @@ export const BuildingOnboardingWizardScreen: React.FC<{
             </button>
             <button
               type="button"
-              disabled={!canProceedStep2 || wizardBusy}
-              onClick={() => void handleProceedToStep3()}
+              disabled={wizardBusy}
+              onClick={() => {
+                if (!canProceedStep2) {
+                  setFieldErrors((p) => ({
+                    ...p,
+                    step2: 'يرجى التأشير على البنود الثلاثة لميثاق استقلالية قاعدة البيانات قبل المتابعة.',
+                  }));
+                  return;
+                }
+                setFieldErrors((p) => ({ ...p, step2: undefined }));
+                void handleProceedToStep3();
+              }}
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800 disabled:opacity-40"
             >
               <span>{wizardBusy ? 'جارٍ تجهيز جلسة الربط...' : 'التالي: الربط التلقائي الآمن'}</span>
@@ -606,6 +665,8 @@ export const JoinBuildingScreen: React.FC<{
     buildingId: string;
     role: DemoRole;
     unitCode?: string;
+    inviteCode?: string;
+    fullName?: string;
     isLive?: boolean;
     sparkLink?: HubBuildingLink;
   }) => void;
@@ -623,25 +684,35 @@ export const JoinBuildingScreen: React.FC<{
   const [fullName, setFullName] = useState(liveHubUser?.displayName ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<{ fullName?: string; inviteCode?: string }>({});
 
-  const sampleInvites = useMemo(
+  const allInvites = useMemo(
     () =>
       buildings.flatMap((b) =>
-        b.invitations
-          .filter((i) => i.status === 'نشطة')
-          .map((i) => ({ buildingId: b.id, buildingName: b.name, invite: i }))
+        b.invitations.map((i) => ({ buildingId: b.id, buildingName: b.name, invite: i }))
       ),
     [buildings]
+  );
+
+  const sampleInvites = useMemo(
+    () => allInvites.filter((item) => item.invite.status === 'نشطة'),
+    [allInvites]
   );
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    const errs: { fullName?: string; inviteCode?: string } = {};
+    const cleanedName = fullName.trim();
     const cleaned = inviteCode.trim().toUpperCase();
-    if (!cleaned) {
-      setError('يرجى إدخال كود الدعوة المرسل لك من رئيس الاتحاد.');
-      return;
+    if (cleanedName.length < 2) {
+      errs.fullName = 'يرجى إدخال اسمك الكامل (حرفين على الأقل).';
     }
+    if (!cleaned) {
+      errs.inviteCode = 'يرجى إدخال كود الدعوة المرسل لك من رئيس الاتحاد.';
+    }
+    setFieldErrors(errs);
+    if (Object.keys(errs).length > 0) return;
 
     // Live Join (Free Spark Workspace first, then Sovereign Blaze fallback) when signed in with BLD-... ID
     if (liveHubUser && /^BLD-[A-Z0-9]+$/.test(buildingIdInput.trim().toUpperCase())) {
@@ -653,13 +724,15 @@ export const JoinBuildingScreen: React.FC<{
           inviteCode: cleaned,
           user: {
             ...liveHubUser,
-            displayName: fullName.trim() || liveHubUser.displayName,
+            displayName: cleanedName || liveHubUser.displayName,
           },
         });
         if (sparkRes.ok) {
           onJoinSuccess({
             buildingId: targetId,
             role: sparkRes.role,
+            inviteCode: cleaned,
+            fullName: cleanedName,
             isLive: true,
             sparkLink: sparkRes.link,
           });
@@ -673,13 +746,15 @@ export const JoinBuildingScreen: React.FC<{
           const res = await liveRedeemInviteOnTenant({
             publicConfig: resolved.publicConfig,
             hubPlatformIdToken: token,
-            fullName: fullName.trim() || liveHubUser.displayName,
+            fullName: cleanedName || liveHubUser.displayName,
             inviteCode: cleaned,
           });
           if (res.ok && res.data) {
             onJoinSuccess({
               buildingId: resolved.buildingId,
               role: mapBackendRoleToUiRole(res.data.role),
+              inviteCode: cleaned,
+              fullName: cleanedName,
               isLive: true,
             });
             return;
@@ -694,23 +769,34 @@ export const JoinBuildingScreen: React.FC<{
       return;
     }
 
-    const match = sampleInvites.find((item) => item.invite.code.toUpperCase() === cleaned);
-    if (!match) {
-      setError('كود الدعوة غير صحيح أو منتهي الصلاحية. تأكد من الكود أو اختر دعوة نشطة من الأمثلة أدناه.');
+    // A5: Enforce strict single-use & expiry validation in Demo mode too
+    const found = allInvites.find((item) => item.invite.code.toUpperCase() === cleaned);
+    if (!found) {
+      setError('كود الدعوة غير صحيح. تأكد من الكود أو اختر دعوة نشطة من الأمثلة أدناه.');
+      return;
+    }
+    if (found.invite.status === 'مستخدمة') {
+      setError('تم استخدام كود الدعوة هذا مسبقًا ولا يمكن إعادة استخدامه (كل كود صالح لاستخدام واحد فقط).');
+      return;
+    }
+    if (found.invite.expiresAt && found.invite.expiresAt < getTodayIsoDate()) {
+      setError('انتهت صلاحية كود الدعوة هذا. يرجى طلب كود دعوة جديد من رئيس الاتحاد.');
       return;
     }
 
     const mappedRole: DemoRole =
-      match.invite.role === 'مستأجر'
+      found.invite.role === 'مستأجر'
         ? 'مستأجر'
-        : match.invite.role === 'عضو مجلس'
+        : found.invite.role === 'عضو مجلس'
           ? 'عضو مجلس إدارة'
           : 'مالك وحدة';
 
     onJoinSuccess({
-      buildingId: match.buildingId,
+      buildingId: found.buildingId,
       role: mappedRole,
-      unitCode: match.invite.unitCode,
+      unitCode: found.invite.unitCode,
+      inviteCode: found.invite.code,
+      fullName: cleanedName,
       isLive: false,
     });
   };
@@ -722,12 +808,13 @@ export const JoinBuildingScreen: React.FC<{
           الانضمام إلى عمارة بكود الدعوة أو QR
         </h1>
         <p className="text-sm text-slate-600 mt-1">
-          أدخل كود الدعوة الذي أرسله لك رئيس اتحاد الملاك لتدخل مباشرة إلى حساب شقتك وتتابع كشف الحساب والإيصالات.
+          أدخل كود الدعوة الذي أرسله لك رئيس اتحاد الملاك لتدخل مباشرة إلى حساب شقتك وتتابع كشف الحساب والإيصالات. كل كود صالح لاستخدام واحد فقط.
         </p>
       </div>
 
       <form
         onSubmit={(e) => void handleJoin(e)}
+        noValidate
         className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 space-y-4"
       >
         {error && (
@@ -751,31 +838,45 @@ export const JoinBuildingScreen: React.FC<{
         )}
 
         <label className="block space-y-1">
-          <span className="text-xs font-medium text-slate-700">اسمك الكامل</span>
+          <span className="text-xs font-medium text-slate-700">اسمك الكامل *</span>
           <input
             type="text"
-            required
             value={fullName}
-            onChange={(e) => setFullName(e.target.value)}
+            onChange={(e) => {
+              setFullName(e.target.value);
+              if (fieldErrors.fullName) setFieldErrors((p) => ({ ...p, fullName: undefined }));
+            }}
             placeholder="مثال: أ. كريم محمود"
-            className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm"
+            className={`w-full px-3.5 py-2.5 border rounded-lg text-sm ${
+              fieldErrors.fullName ? 'border-rose-400 bg-rose-50/30' : 'border-slate-200'
+            }`}
           />
+          {fieldErrors.fullName && (
+            <p className="text-xs text-rose-700 pt-0.5">{fieldErrors.fullName}</p>
+          )}
         </label>
 
         <label className="block space-y-1">
-          <span className="text-xs font-medium text-slate-700">كود الدعوة</span>
+          <span className="text-xs font-medium text-slate-700">كود الدعوة *</span>
           <div className="relative">
             <KeyRound className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
             <input
               type="text"
-              required
               dir="ltr"
               value={inviteCode}
-              onChange={(e) => setInviteCode(e.target.value)}
+              onChange={(e) => {
+                setInviteCode(e.target.value);
+                if (fieldErrors.inviteCode) setFieldErrors((p) => ({ ...p, inviteCode: undefined }));
+              }}
               placeholder="MK-DEMO-2026-XXXX"
-              className="w-full pr-10 pl-3.5 py-2.5 border border-slate-200 rounded-lg font-mono-num text-sm uppercase"
+              className={`w-full pr-10 pl-3.5 py-2.5 border rounded-lg font-mono-num text-sm uppercase ${
+                fieldErrors.inviteCode ? 'border-rose-400 bg-rose-50/30' : 'border-slate-200'
+              }`}
             />
           </div>
+          {fieldErrors.inviteCode && (
+            <p className="text-xs text-rose-700 pt-0.5">{fieldErrors.inviteCode}</p>
+          )}
         </label>
 
         <div className="flex flex-wrap items-center justify-between gap-3 pt-2">

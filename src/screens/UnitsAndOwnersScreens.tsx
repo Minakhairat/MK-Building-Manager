@@ -1,11 +1,21 @@
 import React, { useEffect, useState } from 'react';
-import { Pencil, Plus, Search, ShieldCheck, Trash2 } from 'lucide-react';
-import type { BuildingData, DemoRole, Person, Unit, UnitStatus, UnitType } from '../types';
+import { AlertTriangle, Pencil, Plus, RefreshCw, Search, ShieldCheck, Trash2 } from 'lucide-react';
+import {
+  PRESET_UNIT_TYPES,
+  type BuildingData,
+  type DemoRole,
+  type Person,
+  type Unit,
+  type UnitStatus,
+  type UnitType,
+} from '../types';
 import type { ActionOutcome } from '../App';
 import {
   computeOwnerConsolidated,
   computeUnitFinancials,
+  formatCleanDecimal,
   formatEgp,
+  validateEgyptianPhone,
 } from '../utils/calculations';
 import { PresidentReasonModal } from '../components/PresidentActionModal';
 
@@ -16,6 +26,7 @@ export const UnitsScreen: React.FC<{
   onAddUnit: (unit: Omit<Unit, 'id'>) => ActionOutcome;
   onUpdateUnit: (unit: Unit, reason?: string) => ActionOutcome;
   onDeleteUnit: (unitId: string, reason: string) => ActionOutcome;
+  onRebalanceOwnershipShares?: () => ActionOutcome;
   onOpenUnitStatement: (unitId: string) => void;
   onOpenOwnerStatement: (ownerId: string) => void;
 }> = ({
@@ -25,12 +36,15 @@ export const UnitsScreen: React.FC<{
   onAddUnit,
   onUpdateUnit,
   onDeleteUnit,
+  onRebalanceOwnershipShares,
   onOpenUnitStatement,
   onOpenOwnerStatement,
 }) => {
   const isPresident = activeRole === 'رئيس اتحاد الملاك';
+  const canManageFinance =
+    activeRole === 'رئيس اتحاد الملاك' || activeRole === 'أمين الصندوق';
   const [query, setQuery] = useState('');
-  const [typeFilter, setTypeFilter] = useState<'الكل' | UnitType>('الكل');
+  const [typeFilter, setTypeFilter] = useState<'الكل' | string>('الكل');
   const [selectedUnitId, setSelectedUnitId] = useState<string>(
     building.units[0]?.id ?? ''
   );
@@ -41,33 +55,65 @@ export const UnitsScreen: React.FC<{
 
   const [code, setCode] = useState('');
   const [floor, setFloor] = useState('الأول');
-  const [type, setType] = useState<UnitType>('سكني');
+  const [type, setType] = useState<string>('سكني');
+  const [customType, setCustomType] = useState('');
   const [areaSqm, setAreaSqm] = useState('150');
   const [ownershipSharePct, setOwnershipSharePct] = useState('10');
-  const [ownerId, setOwnerId] = useState(building.people[0]?.id ?? '');
+  const [ownerId, setOwnerId] = useState('');
+  const [tenantId, setTenantId] = useState('');
   const [status, setStatus] = useState<UnitStatus>('مشغولة بالمالك');
   const [monthlyBaseDuesEgp, setMonthlyBaseDuesEgp] = useState('0');
   const [oversightReason, setOversightReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setSelectedUnitId(building.units[0]?.id ?? '');
-    setOwnerId(building.people[0]?.id ?? '');
+    setOwnerId('');
+    setTenantId('');
     setFormError(null);
+    setFieldErrors({});
   }, [building.id]);
+
+  const totalOwnershipPct = building.units.reduce(
+    (sum, u) => sum + Number(u.ownershipSharePct || 0),
+    0
+  );
+  const ownershipMismatch =
+    building.units.length > 0 && Math.abs(totalOwnershipPct - 100) > 0.01;
+  const unassignedCount = building.units.filter((u) => !u.ownerId).length;
+
+  const availableTypeFilters = Array.from(
+    new Set<string>([
+      'الكل',
+      ...PRESET_UNIT_TYPES,
+      ...building.units.map((u) => u.type).filter(Boolean),
+    ])
+  );
+
+  const otherUnitsOwnershipPct = building.units
+    .filter((u) => !editingUnit || u.id !== editingUnit.id)
+    .reduce((sum, u) => sum + Number(u.ownershipSharePct || 0), 0);
+  const parsedModalShare = Number(ownershipSharePct);
+  const projectedOwnershipPct =
+    otherUnitsOwnershipPct + (Number.isFinite(parsedModalShare) ? parsedModalShare : 0);
 
   const openAddModal = () => {
     setEditingUnit(null);
     setCode('');
     setFloor('الأول');
     setType('سكني');
+    setCustomType('');
     setAreaSqm('150');
-    setOwnershipSharePct('10');
-    setOwnerId(building.people[0]?.id ?? '');
-    setStatus('مشغولة بالمالك');
+    const remainingPct = Math.max(0, Number((100 - totalOwnershipPct).toFixed(2)));
+    setOwnershipSharePct(remainingPct > 0 ? String(remainingPct) : '0');
+    setOwnerId('');
+    setTenantId('');
+    setStatus('شاغرة');
     setMonthlyBaseDuesEgp('0');
     setOversightReason('');
     setFormError(null);
+    setFieldErrors({});
     setModalOpen(true);
   };
 
@@ -75,33 +121,67 @@ export const UnitsScreen: React.FC<{
     setEditingUnit(u);
     setCode(u.code);
     setFloor(u.floor);
-    setType(u.type);
+    if ((PRESET_UNIT_TYPES as readonly string[]).includes(u.type)) {
+      setType(u.type);
+      setCustomType('');
+    } else {
+      setType('مخصص');
+      setCustomType(u.type);
+    }
     setAreaSqm(String(u.areaSqm));
     setOwnershipSharePct(String(u.ownershipSharePct));
-    setOwnerId(u.ownerId);
+    setOwnerId(u.ownerId ?? '');
+    setTenantId(u.tenantId ?? '');
     setStatus(u.status);
     setMonthlyBaseDuesEgp(String(u.monthlyBaseDuesEgp));
     setOversightReason('');
     setFormError(null);
+    setFieldErrors({});
     setModalOpen(true);
   };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    const errors: Record<string, string> = {};
+    const resolvedType = (type === 'مخصص' ? customType.trim() : type) as UnitType;
+
+    if (!code.trim()) {
+      errors.code = 'يرجى إدخال رمز أو رقم الوحدة (مثال: A-401).';
+    }
+    if (type === 'مخصص' && !customType.trim()) {
+      errors.customType = 'يرجى كتابة نوع الوحدة المخصص.';
+    }
+    const parsedArea = Number(areaSqm);
+    if (!Number.isFinite(parsedArea) || parsedArea <= 0) {
+      errors.areaSqm = 'أدخل مساحة صحيحة أكبر من صفر.';
+    }
+    const parsedShare = Number(ownershipSharePct);
+    if (!Number.isFinite(parsedShare) || parsedShare < 0 || parsedShare > 100) {
+      errors.ownershipSharePct = 'نسبة الملكية يجب أن تكون بين 0% و 100%.';
+    }
     if (editingUnit && isPresident && oversightReason.trim().length < 3) {
-      setFormError('يرجى كتابة سبب التعديل ليظهر في سجل رقابة أمين الصندوق ومجلس الإدارة.');
+      errors.oversightReason =
+        'يرجى كتابة سبب التعديل (3 أحرف على الأقل) ليظهر في سجل الرقابة.';
+    }
+
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      setFormError('يرجى مراجعة الحقول المظللة باللون الأحمر.');
       return;
     }
+    setFieldErrors({});
+
     const payload: Omit<Unit, 'id'> = {
       code: code.trim(),
       floor: floor.trim() || 'الأول',
-      type,
-      areaSqm: Number(areaSqm),
-      ownershipSharePct: Number(ownershipSharePct),
-      ownerId: ownerId || building.people[0]?.id || '',
+      type: resolvedType,
+      areaSqm: parsedArea,
+      ownershipSharePct: parsedShare,
+      ownerId: ownerId.trim(),
+      tenantId: tenantId.trim() || undefined,
       status,
-      monthlyBaseDuesEgp: Number(monthlyBaseDuesEgp) || 0,
+      monthlyBaseDuesEgp: Math.max(0, Number(monthlyBaseDuesEgp) || 0),
     };
     const outcome = editingUnit
       ? onUpdateUnit({ ...editingUnit, ...payload }, oversightReason.trim() || undefined)
@@ -114,7 +194,7 @@ export const UnitsScreen: React.FC<{
     setActionMessage(
       editingUnit
         ? `تم تعديل الوحدة ${payload.code} وتسجيل الإجراء في سجل الرقابة.`
-        : `تمت إضافة الوحدة ${payload.code} بنجاح بدون أي مطالبات مالية تلقائية.`
+        : `تمت إضافة الوحدة ${payload.code} بنجاح${payload.ownerId ? '' : ' (بحالة غير مسندة لمالك بعد)'} بدون أي مطالبات مالية تلقائية.`
     );
   };
 
@@ -169,6 +249,47 @@ export const UnitsScreen: React.FC<{
         </div>
       )}
 
+      {ownershipMismatch && (
+        <div className="px-4 py-3 bg-amber-50 border border-amber-300 rounded-xl text-xs text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+            <div>
+              <strong>تنبيه نسب الملكية:</strong> مجموع نسب الملكية في العمارة حالياً{' '}
+              <span className="font-mono-num font-bold">
+                {formatCleanDecimal(totalOwnershipPct)}%
+              </span>{' '}
+              (المفترض أن يساوي <span className="font-mono-num font-bold">100%</span>).
+              سيُمنع توزيع المطالبات «بنسبة الملكية» حتى يتم ضبط المجموع.
+            </div>
+          </div>
+          {canManageFinance && onRebalanceOwnershipShares && (
+            <button
+              type="button"
+              onClick={() => {
+                const res = onRebalanceOwnershipShares();
+                if (res.ok) {
+                  setActionMessage(
+                    'تمت إعادة توزيع نسب الملكية تلقائياً حسب مساحة كل وحدة لتساوي 100% بالضبط.'
+                  );
+                } else {
+                  setActionMessage(res.error ?? 'تعذر إعادة توزيع النسب.');
+                }
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 bg-amber-800 text-white font-semibold rounded-lg hover:bg-amber-900 whitespace-nowrap shrink-0"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>ضبط النسب حسب المساحة (100%)</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {unassignedCount > 0 && (
+        <div className="px-4 py-2.5 bg-slate-100 border border-slate-200 rounded-xl text-xs text-slate-700">
+          توجد <strong className="font-mono-num">{unassignedCount}</strong> وحدة بحالة «غير مسندة لمالك» حالياً. يمكنك إسنادها لمالك من زر «تعديل» على الوحدة.
+        </div>
+      )}
+
       {/* Filters */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div className="relative w-full sm:flex-1 sm:max-w-md">
@@ -182,7 +303,7 @@ export const UnitsScreen: React.FC<{
           />
         </div>
         <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
-          {(['الكل', 'سكني', 'إداري', 'تجاري'] as const).map((t) => (
+          {availableTypeFilters.map((t) => (
             <button
               key={t}
               type="button"
@@ -219,10 +340,16 @@ export const UnitsScreen: React.FC<{
                       وحدة {u.code}
                     </div>
                     <div className="text-xs text-slate-500 mt-0.5">
-                      الدور {u.floor} · {u.type} · {u.areaSqm} م²
+                      الدور {u.floor} · {u.type} · {formatCleanDecimal(u.areaSqm)} م² ·{' '}
+                      {formatCleanDecimal(u.ownershipSharePct)}%
                     </div>
                     <div className="text-xs text-slate-700 mt-1 truncate">
-                      المالك: {fin?.owner?.name ?? '—'}
+                      المالك:{' '}
+                      {fin?.owner ? (
+                        fin.owner.name
+                      ) : (
+                        <span className="text-amber-700 font-semibold">غير مسندة</span>
+                      )}
                     </div>
                   </div>
                   <div className="text-left shrink-0">
@@ -322,11 +449,18 @@ export const UnitsScreen: React.FC<{
                       <td className="py-3 px-4">
                         <div className="text-slate-800">{u.type}</div>
                         <div className="text-xs text-slate-500 font-mono-num">
-                          {u.areaSqm} م² · {u.ownershipSharePct}%
+                          {formatCleanDecimal(u.areaSqm)} م² ·{' '}
+                          {formatCleanDecimal(u.ownershipSharePct)}%
                         </div>
                       </td>
                       <td className="py-3 px-4 text-slate-800">
-                        {fin?.owner?.name ?? '—'}
+                        {fin?.owner ? (
+                          fin.owner.name
+                        ) : (
+                          <span className="text-xs font-semibold text-amber-700">
+                            غير مسندة
+                          </span>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-600">{u.status}</td>
                       <td className="py-3 px-4 font-mono-num font-semibold">
@@ -423,7 +557,9 @@ export const UnitsScreen: React.FC<{
                         {detail.owner.name}
                       </button>
                     ) : (
-                      '—'
+                      <span className="text-amber-700 font-semibold text-xs">
+                        غير مسندة لمالك بعد
+                      </span>
                     )}
                   </dd>
                 </div>
@@ -436,7 +572,8 @@ export const UnitsScreen: React.FC<{
                 <div className="py-2 flex items-center justify-between gap-2">
                   <dt className="text-slate-500">المساحة ونسبة الملكية</dt>
                   <dd className="font-mono-num text-slate-900">
-                    {detail.unit.areaSqm} م² ({detail.unit.ownershipSharePct}%)
+                    {formatCleanDecimal(detail.unit.areaSqm)} م² (
+                    {formatCleanDecimal(detail.unit.ownershipSharePct)}%)
                   </dd>
                 </div>
                 <div className="py-2 flex items-center justify-between gap-2">
@@ -507,6 +644,7 @@ export const UnitsScreen: React.FC<{
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleSave}
             className="bg-white border border-slate-200 rounded-xl max-w-lg w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -520,15 +658,22 @@ export const UnitsScreen: React.FC<{
             )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <label className="space-y-1">
-                <span className="text-slate-600">رمز الوحدة</span>
+                <span className="text-slate-600">رمز الوحدة *</span>
                 <input
                   type="text"
-                  required
                   value={code}
-                  onChange={(e) => setCode(e.target.value)}
+                  onChange={(e) => {
+                    setCode(e.target.value);
+                    if (fieldErrors.code) setFieldErrors((p) => ({ ...p, code: '' }));
+                  }}
                   placeholder="مثال: A-401"
-                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  className={`w-full px-3 py-2.5 border rounded-lg text-sm font-mono-num ${
+                    fieldErrors.code ? 'border-rose-400 bg-rose-50/40' : 'border-slate-200'
+                  }`}
                 />
+                {fieldErrors.code && (
+                  <span className="text-[11px] text-rose-700 block">{fieldErrors.code}</span>
+                )}
               </label>
               <label className="space-y-1">
                 <span className="text-slate-600">الدور</span>
@@ -540,15 +685,18 @@ export const UnitsScreen: React.FC<{
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-slate-600">النوع</span>
+                <span className="text-slate-600">نوع الوحدة</span>
                 <select
                   value={type}
-                  onChange={(e) => setType(e.target.value as UnitType)}
+                  onChange={(e) => setType(e.target.value)}
                   className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
                 >
-                  <option value="سكني">سكني</option>
-                  <option value="إداري">إداري</option>
-                  <option value="تجاري">تجاري</option>
+                  {PRESET_UNIT_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                  <option value="مخصص">نوع آخر (مخصص)</option>
                 </select>
               </label>
               <label className="space-y-1">
@@ -563,15 +711,47 @@ export const UnitsScreen: React.FC<{
                   <option value="شاغرة">شاغرة</option>
                 </select>
               </label>
+              {type === 'مخصص' && (
+                <label className="sm:col-span-2 space-y-1">
+                  <span className="text-slate-600">اكتب نوع الوحدة المخصص *</span>
+                  <input
+                    type="text"
+                    value={customType}
+                    onChange={(e) => {
+                      setCustomType(e.target.value);
+                      if (fieldErrors.customType) {
+                        setFieldErrors((p) => ({ ...p, customType: '' }));
+                      }
+                    }}
+                    placeholder="مثال: عيادة، روف، بدروم..."
+                    className={`w-full px-3 py-2.5 border rounded-lg text-sm ${
+                      fieldErrors.customType ? 'border-rose-400 bg-rose-50/40' : 'border-slate-200'
+                    }`}
+                  />
+                  {fieldErrors.customType && (
+                    <span className="text-[11px] text-rose-700 block">
+                      {fieldErrors.customType}
+                    </span>
+                  )}
+                </label>
+              )}
               <label className="space-y-1">
-                <span className="text-slate-600">المساحة (م²)</span>
+                <span className="text-slate-600">المساحة (م²) *</span>
                 <input
                   type="number"
                   step="0.01"
                   value={areaSqm}
-                  onChange={(e) => setAreaSqm(e.target.value)}
-                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  onChange={(e) => {
+                    setAreaSqm(e.target.value);
+                    if (fieldErrors.areaSqm) setFieldErrors((p) => ({ ...p, areaSqm: '' }));
+                  }}
+                  className={`w-full px-3 py-2.5 border rounded-lg text-sm font-mono-num ${
+                    fieldErrors.areaSqm ? 'border-rose-400 bg-rose-50/40' : 'border-slate-200'
+                  }`}
                 />
+                {fieldErrors.areaSqm && (
+                  <span className="text-[11px] text-rose-700 block">{fieldErrors.areaSqm}</span>
+                )}
               </label>
               <label className="space-y-1">
                 <span className="text-slate-600">نسبة الملكية (%)</span>
@@ -579,9 +759,32 @@ export const UnitsScreen: React.FC<{
                   type="number"
                   step="0.01"
                   value={ownershipSharePct}
-                  onChange={(e) => setOwnershipSharePct(e.target.value)}
-                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  onChange={(e) => {
+                    setOwnershipSharePct(e.target.value);
+                    if (fieldErrors.ownershipSharePct) {
+                      setFieldErrors((p) => ({ ...p, ownershipSharePct: '' }));
+                    }
+                  }}
+                  className={`w-full px-3 py-2.5 border rounded-lg text-sm font-mono-num ${
+                    fieldErrors.ownershipSharePct
+                      ? 'border-rose-400 bg-rose-50/40'
+                      : 'border-slate-200'
+                  }`}
                 />
+                <span
+                  className={`text-[11px] font-mono-num block ${
+                    Math.abs(projectedOwnershipPct - 100) > 0.01
+                      ? 'text-amber-700'
+                      : 'text-emerald-700'
+                  }`}
+                >
+                  مجموع نسب العمارة بعد الحفظ: {formatCleanDecimal(projectedOwnershipPct)}%
+                </span>
+                {fieldErrors.ownershipSharePct && (
+                  <span className="text-[11px] text-rose-700 block">
+                    {fieldErrors.ownershipSharePct}
+                  </span>
+                )}
               </label>
               <label className="space-y-1">
                 <span className="text-slate-600">المالك</span>
@@ -590,6 +793,7 @@ export const UnitsScreen: React.FC<{
                   onChange={(e) => setOwnerId(e.target.value)}
                   className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
                 >
+                  <option value="">غير مسندة بعد (بدون مالك)</option>
                   {building.people
                     .filter((p) => p.role !== 'مستأجر')
                     .map((p) => (
@@ -600,6 +804,21 @@ export const UnitsScreen: React.FC<{
                 </select>
               </label>
               <label className="space-y-1">
+                <span className="text-slate-600">المستأجر (اختياري)</span>
+                <select
+                  value={tenantId}
+                  onChange={(e) => setTenantId(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
+                >
+                  <option value="">لا يوجد مستأجر</option>
+                  {building.people.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.role})
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="sm:col-span-2 space-y-1">
                 <span className="text-slate-600">الاشتراك المرجعي (0 افتراضياً)</span>
                 <input
                   type="number"
@@ -618,12 +837,25 @@ export const UnitsScreen: React.FC<{
                   </span>
                   <input
                     type="text"
-                    required
                     value={oversightReason}
-                    onChange={(e) => setOversightReason(e.target.value)}
+                    onChange={(e) => {
+                      setOversightReason(e.target.value);
+                      if (fieldErrors.oversightReason) {
+                        setFieldErrors((p) => ({ ...p, oversightReason: '' }));
+                      }
+                    }}
                     placeholder="مثال: تصحيح مساحة الشقة أو تحديث اسم المالك"
-                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                    className={`w-full px-3 py-2.5 border rounded-lg text-sm ${
+                      fieldErrors.oversightReason
+                        ? 'border-rose-400 bg-rose-50/40'
+                        : 'border-slate-300'
+                    }`}
                   />
+                  {fieldErrors.oversightReason && (
+                    <span className="text-[11px] text-rose-700 block">
+                      {fieldErrors.oversightReason}
+                    </span>
+                  )}
                 </label>
               )}
             </div>
@@ -707,11 +939,15 @@ export const OwnersScreen: React.FC<{
   const [email, setEmail] = useState('');
   const [oversightReason, setOversightReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
     setSelectedPersonId(building.people[0]?.id ?? '');
     setFormError(null);
+    setFieldErrors({});
   }, [building.id]);
+
+  const unassignedUnits = building.units.filter((u) => !u.ownerId);
 
   const filtered = building.people.filter((p) => {
     if (roleFilter !== 'الكل' && p.role !== roleFilter) return false;
@@ -735,12 +971,13 @@ export const OwnersScreen: React.FC<{
 
   const openModal = (person?: Person) => {
     setFormError(null);
+    setFieldErrors({});
     setOversightReason('');
     if (person) {
       setEditing(person);
       setName(person.name);
       setRole(person.role);
-      setPhone(person.phone);
+      setPhone(person.phone === '—' ? '' : person.phone);
       setEmail(person.email);
     } else {
       setEditing(null);
@@ -755,14 +992,41 @@ export const OwnersScreen: React.FC<{
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
-    if (!name.trim()) return;
-    if (editing) {
-      if (isPresident && oversightReason.trim().length < 3) {
-        setFormError('يرجى كتابة سبب التعديل ليظهر في سجل رقابة أمين الصندوق ومجلس الإدارة.');
-        return;
+    const errors: Record<string, string> = {};
+    if (!name.trim()) {
+      errors.name = 'يرجى إدخال الاسم الكامل.';
+    }
+    const cleanPhone = phone.trim();
+    if (cleanPhone && cleanPhone !== '—') {
+      const phoneCheck = validateEgyptianPhone(cleanPhone);
+      if (!phoneCheck.ok) {
+        errors.phone = phoneCheck.error ?? 'رقم الهاتف غير صالح.';
       }
+    }
+    const cleanEmail = email.trim();
+    if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      errors.email = 'يرجى إدخال بريد إلكتروني صحيح.';
+    }
+    if (editing && isPresident && oversightReason.trim().length < 3) {
+      errors.oversightReason =
+        'يرجى كتابة سبب التعديل (3 أحرف على الأقل) ليظهر في سجل الرقابة.';
+    }
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors);
+      setFormError('يرجى تصحيح الحقول المطلوبة قبل الحفظ.');
+      return;
+    }
+    setFieldErrors({});
+
+    if (editing) {
       const res = onUpdatePerson(
-        { ...editing, name: name.trim(), role, phone, email },
+        {
+          ...editing,
+          name: name.trim(),
+          role,
+          phone: cleanPhone || '—',
+          email: cleanEmail,
+        },
         oversightReason.trim() || undefined
       );
       if (!res.ok) {
@@ -774,8 +1038,8 @@ export const OwnersScreen: React.FC<{
       onAddPerson({
         name: name.trim(),
         role,
-        phone: phone.trim() || '—',
-        email: email.trim() || '',
+        phone: cleanPhone || '—',
+        email: cleanEmail,
         nationalIdMasked: '—',
       });
       setActionMessage(`تمت إضافة ${name.trim()} بنجاح.`);
@@ -814,6 +1078,17 @@ export const OwnersScreen: React.FC<{
           >
             إخفاء
           </button>
+        </div>
+      )}
+
+      {unassignedUnits.length > 0 && (
+        <div className="px-4 py-3 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950">
+          توجد <strong className="font-mono-num">{unassignedUnits.length}</strong> وحدة غير مسندة لأي مالك بعد (
+          {unassignedUnits
+            .slice(0, 6)
+            .map((u) => u.code)
+            .join('، ')}
+          {unassignedUnits.length > 6 ? '…' : ''}). يمكنك إسنادها من شاشة «الوحدات».
         </div>
       )}
 
@@ -959,7 +1234,7 @@ export const OwnersScreen: React.FC<{
                   <div className="text-xs font-semibold text-slate-500">
                     الوحدات المملوكة ({consolidated.units.length})
                   </div>
-                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
+                  <div className="divide-y divide-slate-100 border border-slate-200 rounded-lg max-h-72 overflow-y-auto">
                     {consolidated.units.map((u) => (
                       <button
                         key={u.unit.id}
@@ -971,7 +1246,7 @@ export const OwnersScreen: React.FC<{
                           <span className="font-mono-num font-semibold text-slate-900">
                             {u.unit.code}
                           </span>{' '}
-                          · {u.unit.type} ({u.unit.areaSqm} م²)
+                          · {u.unit.type} ({formatCleanDecimal(u.unit.areaSqm)} م²)
                         </span>
                         <span className="font-mono-num font-semibold text-slate-800">
                           {formatEgp(u.balanceDueEgp)}
@@ -1036,6 +1311,7 @@ export const OwnersScreen: React.FC<{
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleSave}
             className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -1049,14 +1325,21 @@ export const OwnersScreen: React.FC<{
             )}
             <div className="space-y-3 text-xs">
               <label className="block space-y-1">
-                <span className="text-slate-600">الاسم الكامل</span>
+                <span className="text-slate-600">الاسم الكامل *</span>
                 <input
                   type="text"
-                  required
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                  onChange={(e) => {
+                    setName(e.target.value);
+                    if (fieldErrors.name) setFieldErrors((p) => ({ ...p, name: '' }));
+                  }}
+                  className={`w-full px-3 py-2.5 border rounded-lg text-sm ${
+                    fieldErrors.name ? 'border-rose-400 bg-rose-50/40' : 'border-slate-200'
+                  }`}
                 />
+                {fieldErrors.name && (
+                  <span className="text-[11px] text-rose-700 block">{fieldErrors.name}</span>
+                )}
               </label>
               <label className="block space-y-1">
                 <span className="text-slate-600">الصفة</span>
@@ -1071,23 +1354,39 @@ export const OwnersScreen: React.FC<{
                 </select>
               </label>
               <label className="block space-y-1">
-                <span className="text-slate-600">رقم الهاتف</span>
+                <span className="text-slate-600">رقم الهاتف (مصري)</span>
                 <input
                   type="text"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="0100-xxx-xxxx"
-                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  onChange={(e) => {
+                    setPhone(e.target.value);
+                    if (fieldErrors.phone) setFieldErrors((p) => ({ ...p, phone: '' }));
+                  }}
+                  placeholder="مثال: 01012345678"
+                  className={`w-full px-3 py-2.5 border rounded-lg text-sm font-mono-num ${
+                    fieldErrors.phone ? 'border-rose-400 bg-rose-50/40' : 'border-slate-200'
+                  }`}
                 />
+                {fieldErrors.phone && (
+                  <span className="text-[11px] text-rose-700 block">{fieldErrors.phone}</span>
+                )}
               </label>
               <label className="block space-y-1">
                 <span className="text-slate-600">البريد الإلكتروني</span>
                 <input
                   type="email"
                   value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    if (fieldErrors.email) setFieldErrors((p) => ({ ...p, email: '' }));
+                  }}
+                  className={`w-full px-3 py-2.5 border rounded-lg text-sm ${
+                    fieldErrors.email ? 'border-rose-400 bg-rose-50/40' : 'border-slate-200'
+                  }`}
                 />
+                {fieldErrors.email && (
+                  <span className="text-[11px] text-rose-700 block">{fieldErrors.email}</span>
+                )}
               </label>
               {editing && isPresident && (
                 <label className="block space-y-1">
@@ -1097,12 +1396,25 @@ export const OwnersScreen: React.FC<{
                   </span>
                   <input
                     type="text"
-                    required
                     value={oversightReason}
-                    onChange={(e) => setOversightReason(e.target.value)}
+                    onChange={(e) => {
+                      setOversightReason(e.target.value);
+                      if (fieldErrors.oversightReason) {
+                        setFieldErrors((p) => ({ ...p, oversightReason: '' }));
+                      }
+                    }}
                     placeholder="مثال: تحديث رقم الهاتف أو الاسم"
-                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                    className={`w-full px-3 py-2.5 border rounded-lg text-sm ${
+                      fieldErrors.oversightReason
+                        ? 'border-rose-400 bg-rose-50/40'
+                        : 'border-slate-300'
+                    }`}
                   />
+                  {fieldErrors.oversightReason && (
+                    <span className="text-[11px] text-rose-700 block">
+                      {fieldErrors.oversightReason}
+                    </span>
+                  )}
                 </label>
               )}
             </div>

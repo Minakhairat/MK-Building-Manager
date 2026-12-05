@@ -11,11 +11,6 @@ import {
   getTodayIsoDate,
 } from '../utils/calculations';
 import {
-  buildOwnerStatementCsv,
-  buildUnitStatementCsv,
-  triggerFileDownload,
-} from '../utils/exporters';
-import {
   buildConsolidatedOwnerWhatsAppMessage,
   buildUnitStatementWhatsAppMessage,
   buildWhatsAppShareUrl,
@@ -233,6 +228,7 @@ export const FinancialAccountsScreen: React.FC<{
       {editingAccount && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleSaveAccount}
             className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -324,16 +320,31 @@ export const FinancialAccountsScreen: React.FC<{
 
 export const OwnerStatementScreen: React.FC<{
   building: BuildingData;
+  activeRole?: DemoRole;
+  scopedOwnerId?: string;
   selectedOwnerId: string;
   onSelectOwner: (id: string) => void;
   onOpenUnitStatement: (unitId: string) => void;
-}> = ({ building, selectedOwnerId, onSelectOwner, onOpenUnitStatement }) => {
-  const owners = building.people.filter((p) =>
+}> = ({
+  building,
+  activeRole,
+  scopedOwnerId,
+  selectedOwnerId,
+  onSelectOwner,
+  onOpenUnitStatement,
+}) => {
+  const isOwnerScoped = activeRole === 'مالك وحدة' && Boolean(scopedOwnerId);
+  const allOwners = building.people.filter((p) =>
     building.units.some((u) => u.ownerId === p.id)
   );
-  const currentId = owners.some((o) => o.id === selectedOwnerId)
-    ? selectedOwnerId
-    : owners[0]?.id ?? '';
+  const owners = isOwnerScoped
+    ? allOwners.filter((o) => o.id === scopedOwnerId)
+    : allOwners;
+  const currentId = isOwnerScoped
+    ? scopedOwnerId ?? ''
+    : owners.some((o) => o.id === selectedOwnerId)
+      ? selectedOwnerId
+      : owners[0]?.id ?? '';
 
   const consolidated = currentId
     ? computeOwnerConsolidated(building, currentId)
@@ -389,20 +400,22 @@ export const OwnerStatementScreen: React.FC<{
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-          <select
-            value={currentId}
-            onChange={(e) => onSelectOwner(e.target.value)}
-            className="w-full sm:w-auto px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-sm text-slate-900"
-          >
-            {owners.map((o) => {
-              const count = building.units.filter((u) => u.ownerId === o.id).length;
-              return (
-                <option key={o.id} value={o.id}>
-                  {o.name} ({count} {count > 1 ? 'وحدات' : 'وحدة'})
-                </option>
-              );
-            })}
-          </select>
+          {!isOwnerScoped && (
+            <select
+              value={currentId}
+              onChange={(e) => onSelectOwner(e.target.value)}
+              className="w-full sm:w-auto px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-sm text-slate-900"
+            >
+              {owners.map((o) => {
+                const count = building.units.filter((u) => u.ownerId === o.id).length;
+                return (
+                  <option key={o.id} value={o.id}>
+                    {o.name} ({count} {count > 1 ? 'وحدات' : 'وحدة'})
+                  </option>
+                );
+              })}
+            </select>
+          )}
           {consolidated && (
             <>
               <a
@@ -431,7 +444,10 @@ export const OwnerStatementScreen: React.FC<{
               </a>
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
+                  const { buildOwnerStatementCsv, triggerFileDownload } = await import(
+                    '../utils/exporters'
+                  );
                   const csv = buildOwnerStatementCsv(building, consolidated.owner.id);
                   triggerFileDownload(
                     `owner-statement-${consolidated.owner.id}.csv`,
@@ -498,7 +514,7 @@ export const OwnerStatementScreen: React.FC<{
               </div>
               {consolidated.advanceCreditsEgp > 0 && (
                 <div className="text-[11px] text-teal-700 mt-0.5 font-mono-num">
-                  دفعات مقدمة: {formatEgp(consolidated.advanceCreditsEgp)}
+                  دفعة مقدمة (رصيد دائن — حساب 2100): {formatEgp(consolidated.advanceCreditsEgp)} · يُخصم تلقائياً من المطالبات القادمة
                 </div>
               )}
               {consolidated.totalPendingReviewEgp > 0 && (
@@ -591,8 +607,14 @@ export const OwnerStatementScreen: React.FC<{
                       <td className="py-2.5 px-4 font-mono-num text-emerald-700 whitespace-nowrap">
                         {row.credit > 0 ? formatEgp(row.credit) : '—'}
                       </td>
-                      <td className="py-2.5 px-4 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
-                        {formatEgp(row.runningBalance)}
+                      <td className="py-2.5 px-4 font-mono-num font-semibold whitespace-nowrap">
+                        {row.runningBalance < 0 ? (
+                          <span className="text-teal-700">
+                            دفعة مقدمة (رصيد دائن — حساب 2100): {formatEgp(Math.abs(row.runningBalance))}
+                          </span>
+                        ) : (
+                          <span className="text-slate-900">{formatEgp(row.runningBalance)}</span>
+                        )}
                       </td>
                     </tr>
                   ))}
@@ -615,13 +637,27 @@ export const OwnerStatementScreen: React.FC<{
 
 export const UnitStatementScreen: React.FC<{
   building: BuildingData;
+  activeRole?: DemoRole;
+  allowedUnitIds?: string[];
   selectedUnitId: string;
   onSelectUnit: (id: string) => void;
   onOpenOwnerStatement: (ownerId: string) => void;
-}> = ({ building, selectedUnitId, onSelectUnit, onOpenOwnerStatement }) => {
-  const currentUnitId = building.units.some((u) => u.id === selectedUnitId)
+}> = ({
+  building,
+  activeRole,
+  allowedUnitIds,
+  selectedUnitId,
+  onSelectUnit,
+  onOpenOwnerStatement,
+}) => {
+  const isTenant = activeRole === 'مستأجر';
+  const visibleUnits =
+    allowedUnitIds && allowedUnitIds.length > 0
+      ? building.units.filter((u) => allowedUnitIds.includes(u.id))
+      : building.units;
+  const currentUnitId = visibleUnits.some((u) => u.id === selectedUnitId)
     ? selectedUnitId
-    : building.units[0]?.id ?? '';
+    : visibleUnits[0]?.id ?? '';
 
   const summary = currentUnitId
     ? computeUnitFinancials(building, currentUnitId)
@@ -630,10 +666,36 @@ export const UnitStatementScreen: React.FC<{
     ? computeUnitChargeLedger(building, currentUnitId)
     : null;
 
+  const visibleChargeRows = chargeLedger
+    ? isTenant
+      ? chargeLedger.charges.filter((c) => c.charge.category !== 'تسوية خاصة')
+      : chargeLedger.charges
+    : [];
+
+  const displayTotalBilled = summary
+    ? isTenant
+      ? visibleChargeRows.reduce((s, r) => s + r.amountEgp, 0)
+      : summary.totalBilledEgp
+    : 0;
+  const displayTotalPaid = summary
+    ? isTenant
+      ? visibleChargeRows.reduce((s, r) => s + r.paidEgp, 0)
+      : summary.totalPaidEgp
+    : 0;
+  const displayBalanceDue = summary
+    ? isTenant
+      ? visibleChargeRows.reduce((s, r) => s + r.remainingEgp, 0)
+      : summary.balanceDueEgp
+    : 0;
+
   const ledger = summary
     ? [
         ...building.charges
-          .filter((c) => c.unitId === summary.unit.id)
+          .filter(
+            (c) =>
+              c.unitId === summary.unit.id &&
+              (!isTenant || c.category !== 'تسوية خاصة')
+          )
           .map((c) => ({
             id: `ch-${c.id}`,
             date: c.createdAt,
@@ -673,22 +735,26 @@ export const UnitStatementScreen: React.FC<{
             كشف حساب الوحدة المستقل
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-1">
-            سجل مستقل لكل وحدة يوضح الفواتير الصادرة عليها والمدفوعات المعتمدة.
+            {isTenant
+              ? 'سجل اشتراكات التشغيل والخدمات وإيصالات السداد الخاصة بوحدتك المستأجرة فقط.'
+              : 'سجل مستقل لكل وحدة يوضح الفواتير الصادرة عليها والمدفوعات المعتمدة.'}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
-          <select
-            value={currentUnitId}
-            onChange={(e) => onSelectUnit(e.target.value)}
-            className="w-full sm:w-auto px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-sm text-slate-900"
-          >
-            {building.units.map((u) => (
-              <option key={u.id} value={u.id}>
-                {u.code} — {u.type} ({u.areaSqm} م²)
-              </option>
-            ))}
-          </select>
+          {visibleUnits.length > 1 && (
+            <select
+              value={currentUnitId}
+              onChange={(e) => onSelectUnit(e.target.value)}
+              className="w-full sm:w-auto px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-sm text-slate-900"
+            >
+              {visibleUnits.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.code} — {u.type} ({u.areaSqm} م²)
+                </option>
+              ))}
+            </select>
+          )}
           {summary && (
             <>
               <a
@@ -696,14 +762,16 @@ export const UnitStatementScreen: React.FC<{
                   buildUnitStatementWhatsAppMessage({
                     buildingName: building.name,
                     unitNumber: summary.unit.code,
-                    ownerName: summary.owner?.name ?? 'مالك الوحدة',
+                    ownerName: isTenant
+                      ? summary.tenant?.name ?? 'المستأجر'
+                      : summary.owner?.name ?? 'مالك الوحدة',
                     asOfDate: getTodayIsoDate(),
                     currency: 'ج.م',
-                    totalBilled: summary.totalBilledEgp,
-                    totalPaid: summary.totalPaidEgp,
-                    outstandingBalance: summary.balanceDueEgp,
-                    advanceCredit: summary.advanceCreditEgp,
-                    unpaidItems: chargeLedger?.charges
+                    totalBilled: displayTotalBilled,
+                    totalPaid: displayTotalPaid,
+                    outstandingBalance: displayBalanceDue,
+                    advanceCredit: isTenant ? 0 : summary.advanceCreditEgp,
+                    unpaidItems: visibleChargeRows
                       .filter((c) => c.remainingEgp > 0)
                       .map((c) => ({
                         title: c.charge.title,
@@ -711,7 +779,7 @@ export const UnitStatementScreen: React.FC<{
                         remaining: c.remainingEgp,
                       })),
                   }),
-                  summary.owner?.phone
+                  isTenant ? summary.tenant?.phone : summary.owner?.phone
                 )}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -722,7 +790,10 @@ export const UnitStatementScreen: React.FC<{
               </a>
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
+                  const { buildUnitStatementCsv, triggerFileDownload } = await import(
+                    '../utils/exporters'
+                  );
                   const csv = buildUnitStatementCsv(building, summary.unit.id);
                   triggerFileDownload(
                     `unit-statement-${summary.unit.code}.csv`,
@@ -750,17 +821,19 @@ export const UnitStatementScreen: React.FC<{
 
       {!summary ? (
         <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
-          لا توجد وحدات مسجلة في هذه العمارة حالياً.
+          لا توجد وحدات مسجلة مرتبطة بحسابك في هذه العمارة حالياً.
         </div>
       ) : (
         <>
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
             <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
-              <div className="text-[11px] sm:text-xs text-slate-500">الوحدة والمالك</div>
+              <div className="text-[11px] sm:text-xs text-slate-500">
+                {isTenant ? 'الوحدة المستأجرة' : 'الوحدة والمالك'}
+              </div>
               <div className="font-display text-sm sm:text-base font-bold text-slate-900 mt-1 truncate">
                 {summary.unit.code} · {summary.unit.type}
               </div>
-              {summary.owner && (
+              {!isTenant && summary.owner && (
                 <button
                   type="button"
                   onClick={() => onOpenOwnerStatement(summary.owner!.id)}
@@ -769,31 +842,36 @@ export const UnitStatementScreen: React.FC<{
                   المالك: {summary.owner.name}
                 </button>
               )}
+              {isTenant && (
+                <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                  مستحقات التشغيل فقط (حساب المالك معزول)
+                </div>
+              )}
             </div>
             <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
               <div className="text-[11px] sm:text-xs text-slate-500">إجمالي المطالبات</div>
               <div className="font-mono-num text-base sm:text-xl font-semibold text-slate-900 mt-1 truncate">
-                {formatEgp(summary.totalBilledEgp)}
+                {formatEgp(displayTotalBilled)}
               </div>
             </div>
             <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
               <div className="text-[11px] sm:text-xs text-slate-500">إجمالي المسدد</div>
               <div className="font-mono-num text-base sm:text-xl font-semibold text-emerald-700 mt-1 truncate">
-                {formatEgp(summary.totalPaidEgp)}
+                {formatEgp(displayTotalPaid)}
               </div>
             </div>
             <div className="bg-white border border-teal-600 rounded-xl p-3.5 sm:p-4 min-w-0">
               <div className="text-[11px] sm:text-xs text-slate-500">المتبقي على الوحدة</div>
               <div
                 className={`font-mono-num text-base sm:text-xl font-semibold mt-1 truncate ${
-                  summary.balanceDueEgp > 0 ? 'text-amber-700' : 'text-emerald-700'
+                  displayBalanceDue > 0 ? 'text-amber-700' : 'text-emerald-700'
                 }`}
               >
-                {formatEgp(summary.balanceDueEgp)}
+                {formatEgp(displayBalanceDue)}
               </div>
-              {summary.advanceCreditEgp > 0 && (
+              {!isTenant && summary.advanceCreditEgp > 0 && (
                 <div className="text-[11px] text-teal-700 mt-0.5 font-mono-num">
-                  رصيد دائن: {formatEgp(summary.advanceCreditEgp)}
+                  دفعة مقدمة (رصيد دائن — حساب 2100): {formatEgp(summary.advanceCreditEgp)} · يُخصم تلقائياً من المطالبات القادمة
                 </div>
               )}
             </div>
@@ -807,12 +885,15 @@ export const UnitStatementScreen: React.FC<{
                     حالة تسوية المطالبات (تخصيص FIFO على مستوى كل مطالبة)
                   </div>
                   <div className="text-xs text-slate-500 mt-0.5">
-                    يوضح المسدد والمتبقي لكل مطالبة مستقلة بالإضافة إلى الرصيد المقدم غير المخصص.
+                    {isTenant
+                      ? 'يعرض مطالبات التشغيل والخدمات المستحقة على المستأجر فقط.'
+                      : 'يوضح المسدد والمتبقي لكل مطالبة مستقلة بالإضافة إلى الدفعات المقدمة غير المخصصة.'}
                   </div>
                 </div>
-                {chargeLedger.unallocatedAdvanceCreditMinor > 0 && (
+                {!isTenant && chargeLedger.unallocatedAdvanceCreditMinor > 0 && (
                   <div className="text-xs font-mono-num font-semibold text-teal-800 bg-teal-50 border border-teal-200 px-3 py-1 rounded-lg">
-                    رصيد مقدم غير مخصص: {formatEgp(chargeLedger.unallocatedAdvanceCreditEgp)}
+                    دفعة مقدمة (رصيد دائن — حساب 2100):{' '}
+                    {formatEgp(chargeLedger.unallocatedAdvanceCreditEgp)} · يُخصم تلقائياً
                   </div>
                 )}
               </div>
@@ -829,7 +910,7 @@ export const UnitStatementScreen: React.FC<{
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
-                    {chargeLedger.charges.map((row) => (
+                    {visibleChargeRows.map((row) => (
                       <tr key={row.charge.id} className="hover:bg-slate-50">
                         <td className="py-2.5 px-4 font-mono-num text-xs text-slate-600 whitespace-nowrap">
                           <div>{row.charge.dueDate}</div>
@@ -866,7 +947,7 @@ export const UnitStatementScreen: React.FC<{
                         </td>
                       </tr>
                     ))}
-                    {chargeLedger.charges.length === 0 && (
+                    {visibleChargeRows.length === 0 && (
                       <tr>
                         <td colSpan={6} className="py-8 text-center text-slate-500">
                           لا توجد مطالبات صادرة على هذه الوحدة حتى الآن (الرصيد 0 ج.م).
@@ -911,8 +992,14 @@ export const UnitStatementScreen: React.FC<{
                       <td className="py-2.5 px-4 font-mono-num text-emerald-700 whitespace-nowrap">
                         {r.credit > 0 ? formatEgp(r.credit) : '—'}
                       </td>
-                      <td className="py-2.5 px-4 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
-                        {formatEgp(r.running)}
+                      <td className="py-2.5 px-4 font-mono-num font-semibold whitespace-nowrap">
+                        {r.running < 0 ? (
+                          <span className="text-teal-700">
+                            دفعة مقدمة (رصيد دائن — حساب 2100): {formatEgp(Math.abs(r.running))}
+                          </span>
+                        ) : (
+                          <span className="text-slate-900">{formatEgp(r.running)}</span>
+                        )}
                       </td>
                     </tr>
                   ))}

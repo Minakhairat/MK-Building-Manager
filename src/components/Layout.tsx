@@ -37,7 +37,7 @@ export interface NavItem {
 
 export const NAV_ITEMS: NavItem[] = [
   { id: 'resident-home', label: 'ملخصي', group: 'عام', icon: Home, tenantAllowed: true, ownerAllowed: true },
-  { id: 'dashboard', label: 'لوحة التحكم', group: 'عام', icon: LayoutDashboard, ownerAllowed: true },
+  { id: 'dashboard', label: 'لوحة التحكم', group: 'عام', icon: LayoutDashboard },
   { id: 'building-switcher', label: 'اختيار وتبديل العقار', group: 'عام', icon: ArrowLeftRight, tenantAllowed: true, ownerAllowed: true },
   { id: 'onboarding-wizard', label: 'إنشاء عمارة جديدة', group: 'عام', icon: PlusCircle, ownerAllowed: true },
   { id: 'join-building', label: 'الانضمام بكود أو QR', group: 'عام', icon: KeyRound, tenantAllowed: true, ownerAllowed: true },
@@ -49,18 +49,26 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'invitations', label: 'الدعوات ومعاينة QR', group: 'العقار والأعضاء', icon: QrCode },
   { id: 'settings', label: 'الإعدادات والرقابة', group: 'العقار والأعضاء', icon: Settings },
 
-  { id: 'accounts', label: 'الحسابات المالية', group: 'المالية والمحاسبة', icon: Wallet, ownerAllowed: true },
+  { id: 'accounts', label: 'الحسابات المالية', group: 'المالية والمحاسبة', icon: Wallet },
   { id: 'owner-statement', label: 'كشف حساب مالك مجمّع', group: 'المالية والمحاسبة', icon: FileSpreadsheet, ownerAllowed: true },
   { id: 'unit-statement', label: 'كشف حساب وحدة', group: 'المالية والمحاسبة', icon: Receipt, tenantAllowed: true, ownerAllowed: true },
   { id: 'assessments', label: 'المطالبات وتوزيع المصروفات', group: 'المالية والمحاسبة', icon: Calculator },
-  { id: 'income-expenses', label: 'الإيرادات والمصروفات', group: 'المالية والمحاسبة', icon: CreditCard, ownerAllowed: true },
+  { id: 'income-expenses', label: 'الإيرادات والمصروفات', group: 'المالية والمحاسبة', icon: CreditCard },
   { id: 'payments', label: 'الإيصالات وطلبات السداد', group: 'المالية والمحاسبة', icon: ClipboardCheck, tenantAllowed: true, ownerAllowed: true },
 
   { id: 'maintenance', label: 'الصيانة والشكاوى', group: 'التشغيل والحوكمة', icon: Wrench, tenantAllowed: true, ownerAllowed: true },
   { id: 'suppliers', label: 'الموردون والمخزون', group: 'التشغيل والحوكمة', icon: Package },
-  { id: 'meetings', label: 'الجمعية العمومية والتصويت', group: 'التشغيل والحوكمة', icon: Vote, tenantAllowed: true, ownerAllowed: true },
-  { id: 'reports', label: 'التقارير ومركز المستندات', group: 'التشغيل والحوكمة', icon: FileText, ownerAllowed: true },
+  { id: 'meetings', label: 'الجمعية العمومية والتصويت', group: 'التشغيل والحوكمة', icon: Vote, ownerAllowed: true },
+  { id: 'reports', label: 'التقارير ومركز المستندات', group: 'التشغيل والحوكمة', icon: FileText },
 ];
+
+export function isScreenAllowedForRole(screen: ScreenId, role: DemoRole): boolean {
+  const item = NAV_ITEMS.find((n) => n.id === screen);
+  if (!item) return true;
+  if (role === 'مستأجر') return Boolean(item.tenantAllowed);
+  if (role === 'مالك وحدة') return Boolean(item.ownerAllowed);
+  return true;
+}
 
 const GROUPS: NavItem['group'][] = [
   'عام',
@@ -213,18 +221,20 @@ export const Layout: React.FC<LayoutProps> = ({
         <div className="no-print bg-amber-50 border-b border-amber-200 text-amber-950 px-3 sm:px-4 py-1.5 text-[11px] sm:text-xs flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
           <div className="flex items-center gap-1.5 min-w-0">
             <span className="font-semibold shrink-0">وضع المعاينة</span>
-            <span aria-hidden="true" className="hidden sm:inline">·</span>
-            <span className="truncate hidden sm:inline">
-              بيانات تجريبية محلية للتجربة قبل الربط الفعلي
+            <span aria-hidden="true">·</span>
+            <span className="truncate">
+              بيانات المعاينة لا تُحفظ وتُفقد عند إعادة التحميل
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => handleSelect('onboarding-wizard')}
-            className="text-amber-900 underline underline-offset-2 hover:text-amber-700 font-medium whitespace-nowrap shrink-0"
-          >
-            إنشاء عمارة جديدة
-          </button>
+          {!isTenant && (
+            <button
+              type="button"
+              onClick={() => handleSelect('onboarding-wizard')}
+              className="text-amber-900 underline underline-offset-2 hover:text-amber-700 font-medium whitespace-nowrap shrink-0"
+            >
+              إنشاء عمارة جديدة
+            </button>
+          )}
         </div>
       )}
 

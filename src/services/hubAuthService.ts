@@ -218,6 +218,61 @@ export function subscribeHubAuth(callback: (user: HubUserProfile | null) => void
   };
 }
 
+export function translateFirebaseAuthError(error: unknown): string {
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code ?? '')
+      : '';
+  const rawMessage = error instanceof Error ? error.message : String(error ?? '');
+
+  if (code === 'auth/operation-not-allowed' || rawMessage.includes('auth/operation-not-allowed')) {
+    return 'تسجيل الدخول بالبريد وكلمة المرور غير مفعّل حاليًا على الخادم. يرجى استخدام زر «المتابعة بحساب جوجل».';
+  }
+  if (code === 'auth/popup-blocked' || rawMessage.includes('auth/popup-blocked')) {
+    return 'قام المتصفح بحظر نافذة تسجيل الدخول. يرجى السماح بالنوافذ المنبثقة ثم المحاولة مرة أخرى.';
+  }
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    rawMessage.includes('auth/popup-closed-by-user')
+  ) {
+    return 'تم إغلاق نافذة تسجيل الدخول قبل إتمام العملية.';
+  }
+  if (code === 'auth/network-request-failed' || rawMessage.includes('auth/network-request-failed')) {
+    return 'تعذر الاتصال بالخادم. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.';
+  }
+  if (
+    code === 'auth/invalid-credential' ||
+    code === 'auth/wrong-password' ||
+    code === 'auth/user-not-found' ||
+    rawMessage.includes('auth/invalid-credential')
+  ) {
+    return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
+  }
+  if (code === 'auth/invalid-email' || rawMessage.includes('auth/invalid-email')) {
+    return 'صيغة البريد الإلكتروني غير صحيحة.';
+  }
+  if (code === 'auth/email-already-in-use' || rawMessage.includes('auth/email-already-in-use')) {
+    return 'هذا البريد الإلكتروني مسجل مسبقًا. يرجى تسجيل الدخول أو استعادة كلمة المرور.';
+  }
+  if (code === 'auth/weak-password' || rawMessage.includes('auth/weak-password')) {
+    return 'كلمة المرور ضعيفة جدًا؛ يجب ألا تقل عن 8 أحرف.';
+  }
+  if (code === 'auth/too-many-requests' || rawMessage.includes('auth/too-many-requests')) {
+    return 'تم إجراء محاولات متكررة أكثر من المسموح. يرجى الانتظار بضع دقائق ثم المحاولة مجددًا.';
+  }
+  if (code === 'auth/unauthorized-domain' || rawMessage.includes('auth/unauthorized-domain')) {
+    return 'النطاق الحالي غير مصرح به في إعدادات Firebase Authentication.';
+  }
+  if (code === 'auth/user-disabled' || rawMessage.includes('auth/user-disabled')) {
+    return 'تم تعطيل هذا الحساب. يرجى التواصل مع إدارة المنصة.';
+  }
+  if (rawMessage && /[\u0600-\u06FF]/.test(rawMessage)) {
+    return rawMessage;
+  }
+  return 'تعذر إتمام عملية المصادقة حاليًا. يرجى المحاولة مرة أخرى أو الدخول بحساب جوجل.';
+}
+
 export async function signUpWithHubEmail(params: {
   fullName: string;
   email: string;
@@ -227,10 +282,14 @@ export async function signUpWithHubEmail(params: {
   if (!sdk) {
     throw new Error('منصة الربط السحابي غير مفعلة في وضع العرض التجريبي.');
   }
-  const cred = await createUserWithEmailAndPassword(sdk.auth, params.email.trim(), params.password);
-  await updateProfile(cred.user, { displayName: params.fullName.trim() });
-  await sendEmailVerification(cred.user);
-  return toProfile(cred.user)!;
+  try {
+    const cred = await createUserWithEmailAndPassword(sdk.auth, params.email.trim(), params.password);
+    await updateProfile(cred.user, { displayName: params.fullName.trim() });
+    await sendEmailVerification(cred.user);
+    return toProfile(cred.user)!;
+  } catch (error) {
+    throw new Error(translateFirebaseAuthError(error));
+  }
 }
 
 export async function signInWithHubEmail(email: string, password: string): Promise<HubUserProfile> {
@@ -238,11 +297,15 @@ export async function signInWithHubEmail(email: string, password: string): Promi
   if (!sdk) {
     throw new Error('منصة الربط السحابي غير مفعلة في وضع العرض التجريبي.');
   }
-  const cred = await signInWithEmailAndPassword(sdk.auth, email.trim(), password);
-  if (cred.user.emailVerified) {
-    await syncHubUserProfile(sdk.db, sdk.auth, cred.user);
+  try {
+    const cred = await signInWithEmailAndPassword(sdk.auth, email.trim(), password);
+    if (cred.user.emailVerified) {
+      await syncHubUserProfile(sdk.db, sdk.auth, cred.user);
+    }
+    return toProfile(cred.user)!;
+  } catch (error) {
+    throw new Error(translateFirebaseAuthError(error));
   }
-  return toProfile(cred.user)!;
 }
 
 export async function signInWithHubGoogle(): Promise<HubUserProfile> {
@@ -250,13 +313,17 @@ export async function signInWithHubGoogle(): Promise<HubUserProfile> {
   if (!sdk) {
     throw new Error('منصة الربط السحابي غير مفعلة في وضع العرض التجريبي.');
   }
-  const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
-  const cred = await signInWithPopup(sdk.auth, provider, browserPopupRedirectResolver);
-  if (cred.user.emailVerified) {
-    await syncHubUserProfile(sdk.db, sdk.auth, cred.user);
+  try {
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: 'select_account' });
+    const cred = await signInWithPopup(sdk.auth, provider, browserPopupRedirectResolver);
+    if (cred.user.emailVerified) {
+      await syncHubUserProfile(sdk.db, sdk.auth, cred.user);
+    }
+    return toProfile(cred.user)!;
+  } catch (error) {
+    throw new Error(translateFirebaseAuthError(error));
   }
-  return toProfile(cred.user)!;
 }
 
 export async function requestHubPasswordReset(email: string): Promise<void> {
@@ -264,7 +331,11 @@ export async function requestHubPasswordReset(email: string): Promise<void> {
   if (!sdk) {
     throw new Error('منصة الربط السحابي غير مفعلة في وضع العرض التجريبي.');
   }
-  await sendPasswordResetEmail(sdk.auth, email.trim());
+  try {
+    await sendPasswordResetEmail(sdk.auth, email.trim());
+  } catch (error) {
+    throw new Error(translateFirebaseAuthError(error));
+  }
 }
 
 export async function getHubPlatformIdToken(forceRefresh = false): Promise<string> {

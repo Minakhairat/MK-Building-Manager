@@ -671,6 +671,7 @@ export const AssessmentsScreen: React.FC<{
       {editingCharge && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleSaveChargeEdit}
             className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -857,6 +858,8 @@ export const IncomeExpensesScreen: React.FC<{
   onDeleteBudgetLine,
 }) => {
   const isPresident = activeRole === 'رئيس اتحاد الملاك';
+  const canManageFinance =
+    activeRole === 'رئيس اتحاد الملاك' || activeRole === 'أمين الصندوق';
   const [activeTab, setActiveTab] = useState<'ledger' | 'approvals' | 'budget'>(
     'ledger'
   );
@@ -1178,14 +1181,16 @@ export const IncomeExpensesScreen: React.FC<{
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={openAddModal}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
-          >
-            <Plus className="w-4 h-4" />
-            <span>تسجيل قيد جديد</span>
-          </button>
+          {canManageFinance && (
+            <button
+              type="button"
+              onClick={openAddModal}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-4 h-4" />
+              <span>تسجيل قيد جديد</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -1360,7 +1365,9 @@ export const IncomeExpensesScreen: React.FC<{
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
                           <div className="flex items-center gap-2.5">
-                            {isPending ? (
+                            {!canManageFinance ? (
+                              <span className="text-[11px] text-slate-400">قراءة فقط</span>
+                            ) : isPending ? (
                               <button
                                 type="button"
                                 onClick={() => setActiveTab('approvals')}
@@ -1464,26 +1471,32 @@ export const IncomeExpensesScreen: React.FC<{
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handleApprovePending(item.id)}
-                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 whitespace-nowrap"
-                  >
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>اعتماد وترحيل</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRejectingEntry(item);
-                      setRejectReason('');
-                      setRejectError(null);
-                    }}
-                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-slate-200 text-rose-700 text-xs font-semibold rounded-lg hover:bg-rose-50 whitespace-nowrap"
-                  >
-                    <XCircle className="w-4 h-4" />
-                    <span>رفض</span>
-                  </button>
+                  {canManageFinance ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleApprovePending(item.id)}
+                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>اعتماد وترحيل</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRejectingEntry(item);
+                          setRejectReason('');
+                          setRejectError(null);
+                        }}
+                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-slate-200 text-rose-700 text-xs font-semibold rounded-lg hover:bg-rose-50 whitespace-nowrap"
+                      >
+                        <XCircle className="w-4 h-4" />
+                        <span>رفض</span>
+                      </button>
+                    </>
+                  ) : (
+                    <span className="text-xs text-slate-500">للقراءة والرقابة فقط</span>
+                  )}
                 </div>
               </div>
             ))}
@@ -1508,33 +1521,47 @@ export const IncomeExpensesScreen: React.FC<{
                 className="w-24 px-3 py-2 bg-white border border-slate-200 rounded-lg font-mono-num text-sm"
               />
             </div>
-            <button
-              type="button"
-              onClick={() => openBudgetModal()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800"
-            >
-              <Plus className="w-4 h-4" />
-              <span>إضافة بند ميزانية</span>
-            </button>
+            {canManageFinance && (
+              <button
+                type="button"
+                onClick={() => openBudgetModal()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800"
+              >
+                <Plus className="w-4 h-4" />
+                <span>إضافة بند ميزانية</span>
+              </button>
+            )}
           </div>
 
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-6 gap-3 sm:gap-4">
             <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
-              <div className="text-[11px] sm:text-xs text-slate-500">إجمالي الميزانية المخططة</div>
-              <div className="font-mono-num text-base sm:text-xl font-semibold text-slate-900 mt-1 truncate">
+              <div className="text-[11px] sm:text-xs text-slate-500">الميزانية المخططة</div>
+              <div className="font-mono-num text-base sm:text-lg font-semibold text-slate-900 mt-1 truncate">
                 {formatMinorEgp(budgetSummary.totalPlannedMinor)}
               </div>
             </div>
             <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
-              <div className="text-[11px] sm:text-xs text-slate-500">المصروف الفعلي المرحّل</div>
-              <div className="font-mono-num text-base sm:text-xl font-semibold text-teal-800 mt-1 truncate">
+              <div className="text-[11px] sm:text-xs text-slate-500">الفعلي المرحّل</div>
+              <div className="font-mono-num text-base sm:text-lg font-semibold text-teal-800 mt-1 truncate">
                 {formatMinorEgp(budgetSummary.totalActualMinor)}
               </div>
             </div>
+            <div className="bg-white border border-emerald-200 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-emerald-700">إجمالي الوفر</div>
+              <div className="font-mono-num text-base sm:text-lg font-semibold text-emerald-700 mt-1 truncate">
+                {formatMinorEgp(budgetSummary.totalSavingsMinor)}
+              </div>
+            </div>
+            <div className="bg-white border border-rose-200 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-rose-700">إجمالي التجاوز</div>
+              <div className="font-mono-num text-base sm:text-lg font-semibold text-rose-700 mt-1 truncate">
+                {formatMinorEgp(budgetSummary.totalOverrunMinor)}
+              </div>
+            </div>
             <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
-              <div className="text-[11px] sm:text-xs text-slate-500">صافي الانحراف (المتبقي)</div>
+              <div className="text-[11px] sm:text-xs text-slate-500">صافي الانحراف</div>
               <div
-                className={`font-mono-num text-base sm:text-xl font-semibold mt-1 truncate ${
+                className={`font-mono-num text-base sm:text-lg font-semibold mt-1 truncate ${
                   budgetSummary.totalVarianceMinor < 0
                     ? 'text-rose-700'
                     : 'text-emerald-700'
@@ -1545,7 +1572,7 @@ export const IncomeExpensesScreen: React.FC<{
             </div>
             <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
               <div className="text-[11px] sm:text-xs text-slate-500">نسبة التنفيذ</div>
-              <div className="font-mono-num text-base sm:text-xl font-semibold text-slate-900 mt-1">
+              <div className="font-mono-num text-base sm:text-lg font-semibold text-slate-900 mt-1">
                 {budgetSummary.utilizationPct.toFixed(1)}%
               </div>
               <div className="text-[11px] text-slate-500 mt-0.5 truncate">
@@ -1573,8 +1600,17 @@ export const IncomeExpensesScreen: React.FC<{
                     const existingLine = (building.budgetLines ?? []).find(
                       (b) => b.id === row.budgetLineId
                     );
+                    const isAlertRow =
+                      row.status === 'overrun' || row.status === 'unbudgeted';
                     return (
-                      <tr key={row.category} className="hover:bg-slate-50">
+                      <tr
+                        key={row.category}
+                        className={
+                          isAlertRow
+                            ? 'bg-rose-50/50 hover:bg-rose-50/80'
+                            : 'hover:bg-slate-50'
+                        }
+                      >
                         <td className="py-3 px-4">
                           <div className="font-semibold text-slate-900">
                             {row.category}
@@ -1621,7 +1657,9 @@ export const IncomeExpensesScreen: React.FC<{
                           </span>
                         </td>
                         <td className="py-3 px-4 whitespace-nowrap">
-                          {existingLine ? (
+                          {!canManageFinance ? (
+                            <span className="text-[11px] text-slate-400">قراءة فقط</span>
+                          ) : existingLine ? (
                             <div className="flex items-center gap-2 text-xs">
                               <button
                                 type="button"
@@ -1680,6 +1718,7 @@ export const IncomeExpensesScreen: React.FC<{
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleSave}
             className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-4 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto"
           >
@@ -1846,6 +1885,7 @@ export const IncomeExpensesScreen: React.FC<{
       {correctingEntry && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleSaveCorrection}
             className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -1984,6 +2024,7 @@ export const IncomeExpensesScreen: React.FC<{
       {reversingEntry && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleConfirmReversal}
             className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -2088,6 +2129,7 @@ export const IncomeExpensesScreen: React.FC<{
       {rejectingEntry && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleConfirmRejectPending}
             className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -2138,6 +2180,7 @@ export const IncomeExpensesScreen: React.FC<{
       {budgetModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleSaveBudgetLine}
             className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -2208,6 +2251,10 @@ export const PaymentsScreen: React.FC<{
   building: BuildingData;
   activeRole: DemoRole;
   isLiveMode?: boolean;
+  allowedUnitIds?: string[];
+  currentActorUid?: string;
+  currentActorName?: string;
+  currentActorOwnerId?: string;
   onApproveSubmissionDemo: (submissionId: string) => ActionOutcome;
   onRejectSubmissionDemo: (submissionId: string, reason: string) => void;
   onReverseReceipt: (payload: {
@@ -2221,6 +2268,9 @@ export const PaymentsScreen: React.FC<{
   building,
   activeRole,
   isLiveMode = false,
+  allowedUnitIds,
+  currentActorUid,
+  currentActorOwnerId,
   onApproveSubmissionDemo,
   onRejectSubmissionDemo,
   onReverseReceipt,
@@ -2228,8 +2278,24 @@ export const PaymentsScreen: React.FC<{
   onPresidentDeleteReceipt,
 }) => {
   const isPresident = activeRole === 'رئيس اتحاد الملاك';
+  const canApproveOrReverse =
+    activeRole === 'رئيس اتحاد الملاك' || activeRole === 'أمين الصندوق';
+  const isResidentScoped = activeRole === 'مالك وحدة' || activeRole === 'مستأجر';
+
+  const visibleSubmissions =
+    isResidentScoped && allowedUnitIds && allowedUnitIds.length > 0
+      ? building.paymentSubmissions.filter((s) => allowedUnitIds.includes(s.unitId))
+      : building.paymentSubmissions;
+
+  const visibleReceipts =
+    isResidentScoped && allowedUnitIds && allowedUnitIds.length > 0
+      ? building.receipts.filter((r) => allowedUnitIds.includes(r.unitId))
+      : building.receipts;
+
   const [previewReceipt, setPreviewReceipt] = useState<Receipt | null>(null);
-  const [tab, setTab] = useState<'submissions' | 'receipts'>('submissions');
+  const [tab, setTab] = useState<'submissions' | 'receipts'>(
+    isResidentScoped ? 'receipts' : 'submissions'
+  );
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
   const [reversingReceipt, setReversingReceipt] = useState<Receipt | null>(null);
@@ -2240,19 +2306,30 @@ export const PaymentsScreen: React.FC<{
   const [receiptReversalError, setReceiptReversalError] = useState<string | null>(
     null
   );
+  const [rejectingSubmission, setRejectingSubmission] =
+    useState<PaymentSubmission | null>(null);
+  const [subRejectReason, setSubRejectReason] = useState('');
+  const [subRejectError, setSubRejectError] = useState<string | null>(null);
   const [deletingSubmission, setDeletingSubmission] = useState<PaymentSubmission | null>(null);
   const [deletingReceipt, setDeletingReceipt] = useState<Receipt | null>(null);
 
-  const pendingCount = building.paymentSubmissions.filter(
+  const pendingCount = visibleSubmissions.filter(
     (s) => s.status === 'قيد المراجعة'
   ).length;
+
+  const currentYear = getTodayIsoDate().slice(0, 4);
+  const nextReceiptPreview = `${building.receiptPrefix}-${currentYear}-${String(
+    (building.receiptSequences[currentYear] ?? 0) + 1
+  ).padStart(building.receiptSeqPad, '0')}`;
 
   const handleApprove = (submissionId: string) => {
     setActionError(null);
     const outcome = onApproveSubmissionDemo(submissionId);
     if (!outcome.ok) {
       setActionError(outcome.error ?? 'تعذر اعتماد طلب السداد.');
+      return;
     }
+    setActionBanner('تم اعتماد طلب السداد وإصدار الإيصال المتسلسل بنجاح.');
   };
 
   return (
@@ -2263,7 +2340,9 @@ export const PaymentsScreen: React.FC<{
             الإيصالات وطلبات السداد
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-1">
-            مراجعة طلبات السداد وإصدار الإيصالات بتسلسل متصل غير قابل لإعادة الاستخدام لكل عقار وسنة مالية.
+            {isResidentScoped
+              ? 'عرض طلبات السداد والإيصالات المعتمدة الخاصة بوحداتك فقط (للقراءة والطباعة).'
+              : `مراجعة طلبات السداد وإصدار الإيصالات بتسلسل متصل غير قابل لإعادة الاستخدام · الرقم التالي المتوقع: ${nextReceiptPreview}`}
           </p>
         </div>
         <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
@@ -2287,7 +2366,7 @@ export const PaymentsScreen: React.FC<{
                 : 'text-slate-600 hover:text-slate-900'
             }`}
           >
-            الإيصالات الصادرة ({building.receipts.length})
+            الإيصالات الصادرة ({visibleReceipts.length})
           </button>
         </div>
       </div>
@@ -2313,9 +2392,17 @@ export const PaymentsScreen: React.FC<{
 
       {tab === 'submissions' ? (
         <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
-          {building.paymentSubmissions.map((sub) => {
+          {visibleSubmissions.map((sub) => {
             const unit = building.units.find((u) => u.id === sub.unitId);
             const owner = building.people.find((p) => p.id === sub.ownerId);
+            const isSelfSubmitted =
+              Boolean(
+                sub.submittedByUid &&
+                  currentActorUid &&
+                  sub.submittedByUid === currentActorUid
+              ) ||
+              Boolean(sub.submittedByRole && sub.submittedByRole === activeRole) ||
+              Boolean(currentActorOwnerId && sub.ownerId === currentActorOwnerId);
             return (
               <div
                 key={sub.id}
@@ -2339,37 +2426,58 @@ export const PaymentsScreen: React.FC<{
                   <div className="text-xs text-slate-600">
                     الفترة: {sub.period} {sub.notes ? `· ${sub.notes}` : ''}
                   </div>
+                  {sub.reopenedFromReversalId && sub.status === 'قيد المراجعة' && (
+                    <div className="inline-block px-2 py-0.5 bg-amber-50 border border-amber-200 rounded text-[11px] font-semibold text-amber-800">
+                      أُعيد فتحه بعد عكس الإيصال — بانتظار المراجعة مجدداً
+                    </div>
+                  )}
                   {sub.rejectionReason && (
                     <div className="text-xs text-rose-700">
                       سبب الرفض: {sub.rejectionReason}
                     </div>
                   )}
+                  {canApproveOrReverse && sub.status === 'قيد المراجعة' && isSelfSubmitted && (
+                    <div className="text-[11px] text-amber-800 font-semibold">
+                      لا يمكن اعتماد طلب رفعته بنفسك (فصل المهام — يتطلب اعتماد مسؤول آخر).
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {sub.status === 'قيد المراجعة' ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleApprove(sub.id)}
-                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 whitespace-nowrap"
-                      >
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>اعتماد وإصدار إيصال</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onRejectSubmissionDemo(
-                            sub.id,
-                            'مراجعة المرجع البنكي غير مطابقة'
-                          )
-                        }
-                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-slate-200 text-rose-700 text-xs font-semibold rounded-lg hover:bg-rose-50 whitespace-nowrap"
-                      >
-                        <XCircle className="w-4 h-4" />
-                        <span>رفض</span>
-                      </button>
-                    </>
+                    canApproveOrReverse ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={isSelfSubmitted}
+                          onClick={() => handleApprove(sub.id)}
+                          title={
+                            isSelfSubmitted
+                              ? 'لا يمكن اعتماد طلب رفعته بنفسك (فصل المهام)'
+                              : undefined
+                          }
+                          className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="w-4 h-4" />
+                          <span>اعتماد وإصدار إيصال</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRejectingSubmission(sub);
+                            setSubRejectReason('مراجعة المرجع البنكي غير مطابقة');
+                            setSubRejectError(null);
+                          }}
+                          className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-slate-200 text-rose-700 text-xs font-semibold rounded-lg hover:bg-rose-50 whitespace-nowrap"
+                        >
+                          <XCircle className="w-4 h-4" />
+                          <span>رفض</span>
+                        </button>
+                      </>
+                    ) : (
+                      <span className="text-xs font-semibold text-amber-700">
+                        قيد مراجعة أمين الصندوق (للقراءة فقط)
+                      </span>
+                    )
                   ) : (
                     <span
                       className={`text-xs font-semibold ${
@@ -2395,9 +2503,9 @@ export const PaymentsScreen: React.FC<{
               </div>
             );
           })}
-          {building.paymentSubmissions.length === 0 && (
+          {visibleSubmissions.length === 0 && (
             <div className="p-10 text-center text-sm text-slate-500">
-              لا توجد طلبات سداد مرسلة من السكان حتى الآن.
+              لا توجد طلبات سداد مرسلة حتى الآن.
             </div>
           )}
         </div>
@@ -2416,11 +2524,17 @@ export const PaymentsScreen: React.FC<{
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {[...building.receipts].reverse().map((r) => {
+                {[...visibleReceipts].reverse().map((r) => {
                   const unit = building.units.find((u) => u.id === r.unitId);
                   const owner = building.people.find((p) => p.id === r.ownerId);
                   const isReversed = Boolean(r.reversedByReceiptId);
                   const isReversal = Boolean(r.isReversal);
+                  const originalReceipt = r.reversesReceiptId
+                    ? building.receipts.find((x) => x.id === r.reversesReceiptId)
+                    : null;
+                  const reversalReceipt = r.reversedByReceiptId
+                    ? building.receipts.find((x) => x.id === r.reversedByReceiptId)
+                    : null;
                   return (
                     <tr
                       key={r.id}
@@ -2437,11 +2551,17 @@ export const PaymentsScreen: React.FC<{
                         {isReversal && (
                           <div className="text-[11px] text-rose-700 font-medium">
                             إيصال عكسي
+                            {originalReceipt
+                              ? ` (يعكس ${originalReceipt.receiptNumber})`
+                              : ''}
                           </div>
                         )}
                         {isReversed && (
                           <div className="text-[11px] text-amber-700 font-medium">
                             معكوس — مقفل
+                            {reversalReceipt
+                              ? ` (بواسطة ${reversalReceipt.receiptNumber})`
+                              : ''}
                           </div>
                         )}
                       </td>
@@ -2452,7 +2572,7 @@ export const PaymentsScreen: React.FC<{
                         <span className="font-mono-num font-semibold">
                           {unit?.code ?? r.unitId}
                         </span>{' '}
-                        · {owner?.name ?? '—'}
+                        {activeRole !== 'مستأجر' ? `· ${owner?.name ?? '—'}` : ''}
                         {r.reversalReason && (
                           <div className="text-[11px] text-slate-500 mt-0.5">
                             السبب: {r.reversalReason}
@@ -2460,7 +2580,10 @@ export const PaymentsScreen: React.FC<{
                         )}
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
-                        {r.method} · {building.accountMeta[r.accountId].label}
+                        {r.method}
+                        {!isResidentScoped
+                          ? ` · ${building.accountMeta[r.accountId].label}`
+                          : ''}
                       </td>
                       <td
                         className={`py-3 px-4 font-mono-num font-semibold whitespace-nowrap ${
@@ -2479,7 +2602,7 @@ export const PaymentsScreen: React.FC<{
                           >
                             عرض الإيصال
                           </button>
-                          {!isReversal && !isReversed && (
+                          {canApproveOrReverse && !isReversal && !isReversed && (
                             <button
                               type="button"
                               onClick={() => {
@@ -2509,7 +2632,7 @@ export const PaymentsScreen: React.FC<{
                     </tr>
                   );
                 })}
-                {building.receipts.length === 0 && (
+                {visibleReceipts.length === 0 && (
                   <tr>
                     <td colSpan={6} className="py-10 text-center text-slate-500 text-sm">
                       لم تصدر أي إيصالات سداد بعد.
@@ -2519,6 +2642,62 @@ export const PaymentsScreen: React.FC<{
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {rejectingSubmission && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
+          <form
+            noValidate
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (subRejectReason.trim().length < 3) {
+                setSubRejectError('يرجى كتابة سبب واضح للرفض (3 أحرف على الأقل).');
+                return;
+              }
+              onRejectSubmissionDemo(rejectingSubmission.id, subRejectReason.trim());
+              setRejectingSubmission(null);
+              setActionBanner('تم رفض طلب السداد وإبلاغ مقدّم الطلب بالسبب.');
+            }}
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-4 sm:p-6 space-y-4"
+          >
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              رفض طلب السداد ({rejectingSubmission.referenceNumber})
+            </h2>
+            {subRejectError && (
+              <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+                {subRejectError}
+              </div>
+            )}
+            <label className="block space-y-1 text-xs">
+              <span className="text-slate-600">سبب الرفض *</span>
+              <input
+                type="text"
+                value={subRejectReason}
+                onChange={(e) => {
+                  setSubRejectReason(e.target.value);
+                  setSubRejectError(null);
+                }}
+                placeholder="مثال: رقم المرجع البنكي غير مطابق لكشف الحساب"
+                className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+              />
+            </label>
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectingSubmission(null)}
+                className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2.5 bg-rose-700 text-white rounded-lg text-sm font-medium hover:bg-rose-800"
+              >
+                تأكيد الرفض
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -2559,9 +2738,14 @@ export const PaymentsScreen: React.FC<{
       {reversingReceipt && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={(e) => {
               e.preventDefault();
               setReceiptReversalError(null);
+              if (receiptReversalReason.trim().length < 5) {
+                setReceiptReversalError('يرجى كتابة سبب العكس (5 أحرف على الأقل).');
+                return;
+              }
               const out = onReverseReceipt({
                 receiptId: reversingReceipt.id,
                 reason: receiptReversalReason.trim(),
@@ -2572,6 +2756,9 @@ export const PaymentsScreen: React.FC<{
                 return;
               }
               setReversingReceipt(null);
+              setActionBanner(
+                'تم عكس الإيصال وإعادة فتح طلب السداد المرتبط (إن وجد) للمراجعة من جديد.'
+              );
             }}
             className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -2585,7 +2772,7 @@ export const PaymentsScreen: React.FC<{
                 عكس إيصال سداد ({reversingReceipt.receiptNumber})
               </h2>
               <p className="text-xs text-slate-600 mt-1">
-                سيبقى الإيصال الأصلي ({formatEgp(reversingReceipt.amountEgp)}) محفوظاً دون إعادة استخدام رقمه التسلسلي، وسيتم إعادة فتح المطالبات المتأثرة.
+                سيبقى الإيصال الأصلي ({formatEgp(reversingReceipt.amountEgp)}) محفوظاً دون إعادة استخدام رقمه التسلسلي، وسيتم إعادة فتح المطالبات وطلب السداد المرتبط.
               </p>
             </div>
             {receiptReversalError && (
@@ -2598,7 +2785,6 @@ export const PaymentsScreen: React.FC<{
                 <span className="text-slate-600">سبب العكس (إلزامي — 5 أحرف على الأقل)</span>
                 <input
                   type="text"
-                  required
                   value={receiptReversalReason}
                   onChange={(e) => setReceiptReversalReason(e.target.value)}
                   placeholder="مثال: تحويل بنكي مرتجع أو تكرار إدخال إيصال"
@@ -2609,7 +2795,6 @@ export const PaymentsScreen: React.FC<{
                 <span className="text-slate-600">تاريخ العكس</span>
                 <input
                   type="date"
-                  required
                   value={receiptReversalDate}
                   onChange={(e) => setReceiptReversalDate(e.target.value)}
                   className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"

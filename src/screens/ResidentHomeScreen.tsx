@@ -38,6 +38,7 @@ import { validatePaymentProofFile } from '../services/tenantLiveRepository';
 interface ResidentHomeScreenProps {
   building: BuildingData;
   activeRole: DemoRole;
+  allowedUnitIds?: string[];
   selectedUnitId: string;
   onSelectUnit: (unitId: string) => void;
   onNavigate: (screen: ScreenId) => void;
@@ -58,6 +59,7 @@ interface ResidentHomeScreenProps {
 export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
   building,
   activeRole,
+  allowedUnitIds,
   selectedUnitId,
   onSelectUnit,
   onNavigate,
@@ -67,16 +69,22 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
 }) => {
   const isTenant = activeRole === 'مستأجر';
 
-  // Pick appropriate visible units based on role (Tenant sees leased unit, Owner sees owned units)
+  // Pick appropriate visible units based on role & explicit scope
   const visibleUnits = useMemo(() => {
+    if (allowedUnitIds && allowedUnitIds.length > 0) {
+      const scoped = building.units.filter((u) => allowedUnitIds.includes(u.id));
+      if (scoped.length > 0) return scoped;
+    }
     if (isTenant) {
       const leased = building.units.filter((u) => u.status === 'مؤجرة' || Boolean(u.tenantId));
       return leased.length > 0 ? leased : building.units.slice(0, 1);
     }
     const primaryOwnerId = building.units[0]?.ownerId;
-    const owned = building.units.filter((u) => u.ownerId === primaryOwnerId);
+    const owned = primaryOwnerId
+      ? building.units.filter((u) => u.ownerId === primaryOwnerId)
+      : [];
     return owned.length > 0 ? owned : building.units.slice(0, 1);
-  }, [building.units, isTenant]);
+  }, [building.units, isTenant, allowedUnitIds]);
 
   const activeUnit =
     visibleUnits.find((u) => u.id === selectedUnitId) ?? visibleUnits[0] ?? building.units[0];
@@ -86,6 +94,7 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
   const [payMethod, setPayMethod] = useState<'إنستاباي' | 'تحويل بنكي' | 'نقدي للصندوق'>('إنستاباي');
   const [payRef, setPayRef] = useState('');
   const [payNotes, setPayNotes] = useState('');
+  const [payFieldErrors, setPayFieldErrors] = useState<{ amount?: string; ref?: string }>({});
   const [proofFile, setProofFile] = useState<File | null>(null);
   const [proofPreviewUrl, setProofPreviewUrl] = useState<string | null>(null);
   const [proofError, setProofError] = useState<string | null>(null);
@@ -195,6 +204,7 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
     setPayAmount(visibleOutstandingEgp > 0 ? String(Math.round(visibleOutstandingEgp)) : '');
     setPayRef('');
     setPayNotes('');
+    setPayFieldErrors({});
     clearProofSelection();
     setShowPayModal(true);
   };
@@ -218,7 +228,18 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
     e.preventDefault();
     if (!activeUnit) return;
     const num = Number(payAmount);
-    if (!Number.isFinite(num) || num <= 0 || !payRef.trim()) return;
+    const errors: { amount?: string; ref?: string } = {};
+    if (!Number.isFinite(num) || num <= 0) {
+      errors.amount = 'يرجى إدخال مبلغ صحيح أكبر من صفر.';
+    }
+    if (!payRef.trim()) {
+      errors.ref = 'يرجى إدخال رقم المرجع أو العملية.';
+    }
+    if (errors.amount || errors.ref) {
+      setPayFieldErrors(errors);
+      return;
+    }
+    setPayFieldErrors({});
     onSubmitPaymentProof({
       unitId: activeUnit.id,
       ownerId: activeUnit.ownerId,
@@ -407,7 +428,7 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
       )}
 
       {/* Simple Banking Quick Actions */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className={`grid grid-cols-1 sm:grid-cols-2 ${isTenant ? 'lg:grid-cols-3' : 'lg:grid-cols-4'} gap-3`}>
         <button
           type="button"
           onClick={() => onOpenUnitStatement(activeUnit.id)}
@@ -450,21 +471,23 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
           <div className="text-xs text-slate-500">أبلغ عن أي عطل وتابع التنفيذ</div>
         </button>
 
-        <button
-          type="button"
-          onClick={() => onNavigate('meetings')}
-          className="bg-white border border-slate-200 rounded-xl p-4 text-right hover:border-teal-600 transition-colors space-y-2"
-        >
-          <Vote className="w-5 h-5 text-teal-700" />
-          <div className="font-display text-sm font-bold text-slate-900">
-            التصويت والإعلانات
-          </div>
-          <div className="text-xs text-slate-500">
-            {openMotions.length > 0
-              ? `${openMotions.length} قرار مفتوح للتصويت`
-              : 'متابعة قرارات وإعلانات العمارة'}
-          </div>
-        </button>
+        {!isTenant && (
+          <button
+            type="button"
+            onClick={() => onNavigate('meetings')}
+            className="bg-white border border-slate-200 rounded-xl p-4 text-right hover:border-teal-600 transition-colors space-y-2"
+          >
+            <Vote className="w-5 h-5 text-teal-700" />
+            <div className="font-display text-sm font-bold text-slate-900">
+              التصويت والإعلانات
+            </div>
+            <div className="text-xs text-slate-500">
+              {openMotions.length > 0
+                ? `${openMotions.length} قرار مفتوح للتصويت`
+                : 'متابعة قرارات وإعلانات العمارة'}
+            </div>
+          </button>
+        )}
       </div>
 
       {/* Two-Column Detail: Due Items & Recent Receipts */}
@@ -565,34 +588,36 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
             </div>
           </div>
 
-          {/* Open Announcements / Voting Card */}
-          <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
-            <div className="flex items-center gap-2 font-display text-base font-bold text-slate-900">
-              <Megaphone className="w-4 h-4 text-teal-700" />
-              <span>آخر إعلانات وقرارات العمارة</span>
-            </div>
-            {openMotions.length > 0 ? (
-              <div className="space-y-3">
-                {openMotions.slice(0, 2).map((m) => (
-                  <div key={m.id} className="border-t border-slate-100 pt-3">
-                    <div className="text-sm font-semibold text-slate-900">{m.motionTitle}</div>
-                    <div className="text-xs text-slate-600 mt-0.5 line-clamp-2">
-                      {m.description}
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onNavigate('meetings')}
-                      className="text-xs font-semibold text-teal-700 hover:underline mt-1.5"
-                    >
-                      {isTenant ? 'الاطلاع على التفاصيل' : 'شارك برأيك الآن'}
-                    </button>
-                  </div>
-                ))}
+          {/* Open Announcements / Voting Card (Owners only — excluded for tenants) */}
+          {!isTenant && (
+            <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+              <div className="flex items-center gap-2 font-display text-base font-bold text-slate-900">
+                <Megaphone className="w-4 h-4 text-teal-700" />
+                <span>آخر إعلانات وقرارات العمارة</span>
               </div>
-            ) : (
-              <p className="text-xs text-slate-500">لا توجد قرارات مفتوحة حالياً.</p>
-            )}
-          </div>
+              {openMotions.length > 0 ? (
+                <div className="space-y-3">
+                  {openMotions.slice(0, 2).map((m) => (
+                    <div key={m.id} className="border-t border-slate-100 pt-3">
+                      <div className="text-sm font-semibold text-slate-900">{m.motionTitle}</div>
+                      <div className="text-xs text-slate-600 mt-0.5 line-clamp-2">
+                        {m.description}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('meetings')}
+                        className="text-xs font-semibold text-teal-700 hover:underline mt-1.5"
+                      >
+                        شارك برأيك الآن
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500">لا توجد قرارات مفتوحة حالياً.</p>
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -600,6 +625,7 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
       {showPayModal && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleSubmitProof}
             className="bg-white border border-slate-200 rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -624,16 +650,25 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
 
             <div className="space-y-3 text-sm">
               <label className="block space-y-1">
-                <span className="text-xs font-medium text-slate-700">المبلغ المحوّل (ج.م)</span>
+                <span className="text-xs font-medium text-slate-700">المبلغ المحوّل (ج.م) *</span>
                 <input
                   type="number"
-                  required
                   min={1}
                   step="any"
                   value={payAmount}
-                  onChange={(e) => setPayAmount(e.target.value)}
-                  className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg font-mono-num text-base font-semibold"
+                  onChange={(e) => {
+                    setPayAmount(e.target.value);
+                    if (payFieldErrors.amount) {
+                      setPayFieldErrors((p) => ({ ...p, amount: undefined }));
+                    }
+                  }}
+                  className={`w-full px-3.5 py-2.5 border rounded-lg font-mono-num text-base font-semibold ${
+                    payFieldErrors.amount ? 'border-rose-400 bg-rose-50/40' : 'border-slate-200'
+                  }`}
                 />
+                {payFieldErrors.amount && (
+                  <span className="text-xs text-rose-700 block">{payFieldErrors.amount}</span>
+                )}
               </label>
 
               <label className="block space-y-1">
@@ -655,16 +690,25 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
 
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-slate-700">
-                  رقم المرجع / العملية (من رسالة البنك أو إنستاباي)
+                  رقم المرجع / العملية (من رسالة البنك أو إنستاباي) *
                 </span>
                 <input
                   type="text"
-                  required
                   value={payRef}
-                  onChange={(e) => setPayRef(e.target.value)}
+                  onChange={(e) => {
+                    setPayRef(e.target.value);
+                    if (payFieldErrors.ref) {
+                      setPayFieldErrors((p) => ({ ...p, ref: undefined }));
+                    }
+                  }}
                   placeholder="مثال: IPN-904821"
-                  className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg font-mono-num text-sm"
+                  className={`w-full px-3.5 py-2.5 border rounded-lg font-mono-num text-sm ${
+                    payFieldErrors.ref ? 'border-rose-400 bg-rose-50/40' : 'border-slate-200'
+                  }`}
                 />
+                {payFieldErrors.ref && (
+                  <span className="text-xs text-rose-700 block">{payFieldErrors.ref}</span>
+                )}
               </label>
 
               <label className="block space-y-1">

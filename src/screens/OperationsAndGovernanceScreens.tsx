@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Camera,
   Copy,
   Download,
   FileSpreadsheet,
@@ -37,15 +38,9 @@ import {
   formatPct,
   getTodayIsoDate,
   minorToEgp,
+  validateEgyptianPhone,
 } from '../utils/calculations';
-import {
-  buildBudgetVarianceCsv,
-  buildExpensesCsv,
-  buildFinancialSummaryCsv,
-  buildFinancialWorkbookExcelXml,
-  buildUnitReceivablesCsv,
-  triggerFileDownload,
-} from '../utils/exporters';
+import { compressImageToDataUrl } from '../services/sparkWorkspaceService';
 import { QrVisual } from '../components/QrVisual';
 import { PresidentReasonModal } from '../components/PresidentActionModal';
 import { OversightBoardPanel } from '../components/OversightBoardPanel';
@@ -68,10 +63,18 @@ export const MaintenanceScreen: React.FC<{
   onDeleteTicket,
 }) => {
   const isPresident = activeRole === 'رئيس اتحاد الملاك';
+  const canManageMaintenance =
+    activeRole === 'رئيس اتحاد الملاك' ||
+    activeRole === 'أمين الصندوق' ||
+    activeRole === 'عضو مجلس إدارة';
   const [title, setTitle] = useState('');
   const [area, setArea] = useState('المصاعد');
   const [priority, setPriority] = useState<MaintenanceTicket['priority']>('متوسطة');
   const [estimatedCostEgp, setEstimatedCostEgp] = useState(0);
+  const [assignedTo, setAssignedTo] = useState('');
+  const [photoDataUrl, setPhotoDataUrl] = useState<string>('');
+  const [photoError, setPhotoError] = useState<string | null>(null);
+  const [createError, setCreateError] = useState<string | null>(null);
   const [showForm, setShowForm] = useState(false);
 
   const [editingTicket, setEditingTicket] = useState<MaintenanceTicket | null>(null);
@@ -80,26 +83,64 @@ export const MaintenanceScreen: React.FC<{
   const [editPriority, setEditPriority] = useState<MaintenanceTicket['priority']>('متوسطة');
   const [editStatus, setEditStatus] = useState<MaintenanceTicket['status']>('مفتوحة');
   const [editCost, setEditCost] = useState('0');
+  const [editAssignedTo, setEditAssignedTo] = useState('');
+  const [editPhotoDataUrl, setEditPhotoDataUrl] = useState('');
   const [editReason, setEditReason] = useState('');
   const [editError, setEditError] = useState<string | null>(null);
   const [deletingTicket, setDeletingTicket] = useState<MaintenanceTicket | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const handlePhotoUpload = async (
+    file: File | undefined,
+    onLoaded: (dataUrl: string) => void
+  ) => {
+    setPhotoError(null);
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setPhotoError('يرجى اختيار ملف صورة (JPG / PNG / WebP).');
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setPhotoError('حجم الصورة كبير جداً (الحد الأقصى 8 ميجا قبل الضغط).');
+      return;
+    }
+    try {
+      const compressed = await compressImageToDataUrl(file);
+      if (compressed) {
+        onLoaded(compressed);
+      } else {
+        setPhotoError('تعذر ضغط الصورة المختارة (جرب صورة أصغر حجماً).');
+      }
+    } catch {
+      setPhotoError('تعذر قراءة أو ضغط الصورة المختارة.');
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    setCreateError(null);
+    if (!title.trim()) {
+      setCreateError('يرجى إدخال وصف العطل أو الشكوى.');
+      return;
+    }
     onAddTicket({
       title: title.trim(),
-      area,
+      area: area.trim() || 'عام',
       priority,
       status: 'مفتوحة',
       reportedBy: isLiveMode ? activeRole : 'مستخدم المعاينة التجريبي',
       createdAt: getTodayIsoDate(),
       estimatedCostEgp: Math.max(0, Number(estimatedCostEgp) || 0),
+      assignedTo: assignedTo.trim() || undefined,
+      photoDataUrl: photoDataUrl || undefined,
     });
     setTitle('');
     setEstimatedCostEgp(0);
+    setAssignedTo('');
+    setPhotoDataUrl('');
+    setPhotoError(null);
     setShowForm(false);
+    setNotice('تم تسجيل بلاغ الصيانة بنجاح.');
   };
 
   const openEdit = (t: MaintenanceTicket) => {
@@ -109,6 +150,8 @@ export const MaintenanceScreen: React.FC<{
     setEditPriority(t.priority);
     setEditStatus(t.status);
     setEditCost(String(t.estimatedCostEgp));
+    setEditAssignedTo(t.assignedTo ?? '');
+    setEditPhotoDataUrl(t.photoDataUrl ?? '');
     setEditReason('');
     setEditError(null);
   };
@@ -117,10 +160,15 @@ export const MaintenanceScreen: React.FC<{
     e.preventDefault();
     if (!editingTicket || !onEditTicket) return;
     setEditError(null);
+    if (!editTitle.trim()) {
+      setEditError('يرجى إدخال وصف البلاغ.');
+      return;
+    }
     if (editReason.trim().length < 3) {
       setEditError('يرجى كتابة سبب التعديل (3 أحرف على الأقل) لرقابة مجلس الإدارة.');
       return;
     }
+    const today = getTodayIsoDate();
     const res = onEditTicket(
       {
         ...editingTicket,
@@ -129,6 +177,13 @@ export const MaintenanceScreen: React.FC<{
         priority: editPriority,
         status: editStatus,
         estimatedCostEgp: Math.max(0, Number(editCost) || 0),
+        assignedTo: editAssignedTo.trim() || undefined,
+        photoDataUrl: editPhotoDataUrl || undefined,
+        closedAt:
+          editStatus === 'مغلقة'
+            ? editingTicket.closedAt || today
+            : undefined,
+        updatedAt: today,
       },
       editReason.trim()
     );
@@ -148,12 +203,16 @@ export const MaintenanceScreen: React.FC<{
             طلبات الصيانة والشكاوى
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-1">
-            تسجيل البلاغات ومتابعة حالتها بين مفتوحة وقيد التنفيذ ومغلقة.
+            تسجيل البلاغات مع صور العطل وتحديد الفني المكلف ومتابعة حالة التنفيذ والإغلاق.
           </p>
         </div>
         <button
           type="button"
-          onClick={() => setShowForm((v) => !v)}
+          onClick={() => {
+            setCreateError(null);
+            setPhotoError(null);
+            setShowForm((v) => !v);
+          }}
           className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
@@ -172,17 +231,25 @@ export const MaintenanceScreen: React.FC<{
 
       {showForm && (
         <form
+          noValidate
           onSubmit={handleSubmit}
           className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
         >
+          {createError && (
+            <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+              {createError}
+            </div>
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <label className="sm:col-span-2 space-y-1">
-              <span className="text-slate-600">وصف العطل أو الشكوى</span>
+              <span className="text-slate-600">وصف العطل أو الشكوى *</span>
               <input
                 type="text"
-                required
                 value={title}
-                onChange={(e) => setTitle(e.target.value)}
+                onChange={(e) => {
+                  setTitle(e.target.value);
+                  setCreateError(null);
+                }}
                 placeholder="مثال: ضعف ضغط المياه بالدور الخامس"
                 className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
               />
@@ -220,6 +287,50 @@ export const MaintenanceScreen: React.FC<{
                 className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
               />
             </label>
+            <label className="space-y-1">
+              <span className="text-slate-600">الفني / المسؤول المكلف (اختياري)</span>
+              <input
+                type="text"
+                value={assignedTo}
+                onChange={(e) => setAssignedTo(e.target.value)}
+                placeholder="مثال: شركة المصاعد أو فني السباكة"
+                className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+              />
+            </label>
+            <div className="sm:col-span-2 space-y-1">
+              <span className="text-slate-600 block">صورة العطل (اختياري — تُضغط تلقائياً)</span>
+              <div className="flex flex-wrap items-center gap-3 p-2.5 border border-dashed border-slate-300 rounded-lg bg-slate-50">
+                <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 rounded-md text-xs font-semibold text-teal-800 cursor-pointer hover:bg-slate-50">
+                  <Camera className="w-4 h-4" />
+                  <span>{photoDataUrl ? 'تغيير الصورة' : 'إرفاق صورة'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) =>
+                      void handlePhotoUpload(e.target.files?.[0], setPhotoDataUrl)
+                    }
+                    className="hidden"
+                  />
+                </label>
+                {photoDataUrl && (
+                  <>
+                    <img
+                      src={photoDataUrl}
+                      alt="معاينة صورة البلاغ"
+                      className="h-12 w-12 rounded-md object-cover border border-slate-200"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setPhotoDataUrl('')}
+                      className="text-xs text-rose-700 hover:underline"
+                    >
+                      إزالة
+                    </button>
+                  </>
+                )}
+              </div>
+              {photoError && <div className="text-[11px] text-rose-700">{photoError}</div>}
+            </div>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <button
@@ -245,22 +356,39 @@ export const MaintenanceScreen: React.FC<{
             key={t.id}
             className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
           >
-            <div className="space-y-1 min-w-0">
-              <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                <span className="font-mono-num font-semibold text-slate-800">
-                  {t.ticketCode}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{t.area}</span>
-                <span aria-hidden="true">·</span>
-                <span>بلاغ من: {t.reportedBy}</span>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono-num">{t.createdAt}</span>
-              </div>
-              <div className="text-sm font-semibold text-slate-900 break-words">{t.title}</div>
-              <div className="text-xs text-slate-500 font-mono-num">
-                التكلفة التقديرية: {formatEgp(t.estimatedCostEgp)} · الأولوية:{' '}
-                {t.priority}
+            <div className="flex items-start gap-3 min-w-0">
+              {t.photoDataUrl && (
+                <img
+                  src={t.photoDataUrl}
+                  alt={`صورة البلاغ ${t.ticketCode}`}
+                  className="w-14 h-14 rounded-lg object-cover border border-slate-200 shrink-0"
+                />
+              )}
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                  <span className="font-mono-num font-semibold text-slate-800">
+                    {t.ticketCode}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>{t.area}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>بلاغ من: {t.reportedBy}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono-num">{t.createdAt}</span>
+                </div>
+                <div className="text-sm font-semibold text-slate-900 break-words">{t.title}</div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+                  <span className="font-mono-num">
+                    التكلفة التقديرية: {formatEgp(t.estimatedCostEgp)}
+                  </span>
+                  <span>· الأولوية: {t.priority}</span>
+                  {t.assignedTo && <span>· المكلف: {t.assignedTo}</span>}
+                  {t.closedAt && (
+                    <span className="text-emerald-700 font-mono-num">
+                      · أُغلق في: {t.closedAt}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -276,13 +404,15 @@ export const MaintenanceScreen: React.FC<{
               >
                 {t.status}
               </span>
-              <button
-                type="button"
-                onClick={() => onCycleTicketStatus(t.id)}
-                className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
-              >
-                تغيير الحالة
-              </button>
+              {canManageMaintenance && (
+                <button
+                  type="button"
+                  onClick={() => onCycleTicketStatus(t.id)}
+                  className="px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+                >
+                  تغيير الحالة
+                </button>
+              )}
               {isPresident && onEditTicket && (
                 <button
                   type="button"
@@ -316,6 +446,7 @@ export const MaintenanceScreen: React.FC<{
       {editingTicket && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleSaveEdit}
             className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -329,10 +460,9 @@ export const MaintenanceScreen: React.FC<{
             )}
             <div className="space-y-3 text-xs">
               <label className="block space-y-1">
-                <span className="text-slate-600">الوصف</span>
+                <span className="text-slate-600">الوصف *</span>
                 <input
                   type="text"
-                  required
                   value={editTitle}
                   onChange={(e) => setEditTitle(e.target.value)}
                   className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
@@ -359,6 +489,15 @@ export const MaintenanceScreen: React.FC<{
                   />
                 </label>
               </div>
+              <label className="block space-y-1">
+                <span className="text-slate-600">الفني / المسؤول المكلف</span>
+                <input
+                  type="text"
+                  value={editAssignedTo}
+                  onChange={(e) => setEditAssignedTo(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1">
                   <span className="text-slate-600">الأولوية</span>
@@ -389,6 +528,39 @@ export const MaintenanceScreen: React.FC<{
                   </select>
                 </label>
               </div>
+              <div className="space-y-1">
+                <span className="text-slate-600 block">صورة العطل</span>
+                <div className="flex flex-wrap items-center gap-3 p-2.5 border border-dashed border-slate-300 rounded-lg bg-slate-50">
+                  <label className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-slate-200 rounded-md text-xs font-semibold text-teal-800 cursor-pointer">
+                    <Camera className="w-4 h-4" />
+                    <span>{editPhotoDataUrl ? 'تغيير الصورة' : 'إرفاق صورة'}</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={(e) =>
+                        void handlePhotoUpload(e.target.files?.[0], setEditPhotoDataUrl)
+                      }
+                      className="hidden"
+                    />
+                  </label>
+                  {editPhotoDataUrl && (
+                    <>
+                      <img
+                        src={editPhotoDataUrl}
+                        alt="معاينة الصورة"
+                        className="h-10 w-10 rounded object-cover border border-slate-200"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setEditPhotoDataUrl('')}
+                        className="text-xs text-rose-700 hover:underline"
+                      >
+                        إزالة
+                      </button>
+                    </>
+                  )}
+                </div>
+              </div>
               <label className="block space-y-1">
                 <span className="text-slate-700 font-semibold flex items-center gap-1.5">
                   <ShieldCheck className="w-4 h-4 text-teal-700" />
@@ -396,7 +568,6 @@ export const MaintenanceScreen: React.FC<{
                 </span>
                 <input
                   type="text"
-                  required
                   value={editReason}
                   onChange={(e) => setEditReason(e.target.value)}
                   className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
@@ -521,6 +692,22 @@ export const SuppliersInventoryScreen: React.FC<{
     e.preventDefault();
     if (!onUpsertSupplier) return;
     setSupError(null);
+    if (!supName.trim()) {
+      setSupError('يرجى إدخال اسم المورد أو الشركة.');
+      return;
+    }
+    if (!supService.trim()) {
+      setSupError('يرجى إدخال نوع الخدمة المقدمة.');
+      return;
+    }
+    const cleanPhone = supPhone.trim();
+    if (cleanPhone && cleanPhone !== '—') {
+      const check = validateEgyptianPhone(cleanPhone);
+      if (!check.ok) {
+        setSupError(check.error ?? 'رقم هاتف المورد غير صالح.');
+        return;
+      }
+    }
     if (editingSupplier && isPresident && supReason.trim().length < 3) {
       setSupError('يرجى كتابة سبب التعديل لرقابة أمين الصندوق ومجلس الإدارة.');
       return;
@@ -530,7 +717,7 @@ export const SuppliersInventoryScreen: React.FC<{
         id: editingSupplier?.id,
         name: supName.trim(),
         service: supService.trim() || 'خدمات عامة',
-        phone: supPhone.trim() || '—',
+        phone: cleanPhone || '—',
         contractType: supContract,
         monthlyRetainerEgp: Math.max(0, Number(supRetainer) || 0),
         status: supStatus,
@@ -572,6 +759,10 @@ export const SuppliersInventoryScreen: React.FC<{
     e.preventDefault();
     if (!onUpsertInventory) return;
     setInvError(null);
+    if (!invName.trim()) {
+      setInvError('يرجى إدخال اسم صنف المخزون.');
+      return;
+    }
     if (editingInv && isPresident && invReason.trim().length < 3) {
       setInvError('يرجى كتابة سبب التعديل لرقابة أمين الصندوق ومجلس الإدارة.');
       return;
@@ -778,6 +969,7 @@ export const SuppliersInventoryScreen: React.FC<{
       {supplierModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleSaveSupplier}
             className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -895,6 +1087,7 @@ export const SuppliersInventoryScreen: React.FC<{
       {invModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleSaveInv}
             className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -1245,6 +1438,7 @@ export const MeetingsVotingScreen: React.FC<{
       {modalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
+            noValidate
             onSubmit={handleSave}
             className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
@@ -1383,6 +1577,7 @@ export const InvitationsQrScreen: React.FC<{
   const [role, setRole] = useState<Invitation['role']>('مالك');
   const [deletingInv, setDeletingInv] = useState<Invitation | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [invError, setInvError] = useState<string | null>(null);
 
   useEffect(() => {
     setUnitCode(building.units[0]?.code ?? '');
@@ -1396,18 +1591,31 @@ export const InvitationsQrScreen: React.FC<{
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inviteeName.trim()) return;
+    setInvError(null);
+    if (!inviteeName.trim()) {
+      setInvError('يرجى إدخال اسم الشخص المدعو.');
+      return;
+    }
+    const cleanPhone = phone.trim();
+    if (cleanPhone && cleanPhone !== '—') {
+      const check = validateEgyptianPhone(cleanPhone);
+      if (!check.ok) {
+        setInvError(check.error ?? 'رقم الهاتف غير صالح.');
+        return;
+      }
+    }
     const expiryDate = new Date(`${getTodayIsoDate()}T00:00:00Z`);
     expiryDate.setUTCDate(expiryDate.getUTCDate() + 30);
     onAddInvitation({
       inviteeName: inviteeName.trim(),
-      phone: phone.trim() || '—',
+      phone: cleanPhone || '—',
       unitCode: unitCode || '101',
       role,
       expiresAt: expiryDate.toISOString().slice(0, 10),
     });
     setInviteeName('');
     setPhone('');
+    setNotice('تم توليد رمز الدعوة للاستخدام لمرة واحدة بنجاح.');
   };
 
   return (
@@ -1418,8 +1626,8 @@ export const InvitationsQrScreen: React.FC<{
         </h1>
         <p className="text-xs sm:text-sm text-slate-600 mt-1">
           {isLiveMode
-            ? 'توليد دعوات انضمام حقيقية للسكان والملاك ومشاركتها عبر واتساب أو QR.'
-            : 'توليد دعوات انضمام مع معاينة بصرية لرمز QR ومشاركتها.'}
+            ? 'توليد دعوات انضمام حقيقية للاستخدام مرة واحدة ومشاركتها عبر واتساب أو QR.'
+            : 'توليد دعوات انضمام (استخدام واحد لكل كود) مع معاينة بصرية لرمز QR.'}
         </p>
       </div>
 
@@ -1435,31 +1643,42 @@ export const InvitationsQrScreen: React.FC<{
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
         <div className="lg:col-span-7 space-y-5 sm:space-y-6">
           <form
+            noValidate
             onSubmit={handleCreate}
             className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
           >
             <h2 className="font-display text-base font-bold text-slate-900">
-              إنشاء دعوة جديدة
+              إنشاء دعوة جديدة (استخدام واحد)
             </h2>
+            {invError && (
+              <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+                {invError}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <label className="space-y-1">
-                <span className="text-slate-600">اسم المدعو</span>
+                <span className="text-slate-600">اسم المدعو *</span>
                 <input
                   type="text"
-                  required
                   value={inviteeName}
-                  onChange={(e) => setInviteeName(e.target.value)}
+                  onChange={(e) => {
+                    setInviteeName(e.target.value);
+                    setInvError(null);
+                  }}
                   placeholder="الاسم الكامل"
                   className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
                 />
               </label>
               <label className="space-y-1">
-                <span className="text-slate-600">رقم الهاتف</span>
+                <span className="text-slate-600">رقم الهاتف (مصري)</span>
                 <input
                   type="text"
                   value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="0100-xxx-xxxx"
+                  onChange={(e) => {
+                    setPhone(e.target.value);
+                    setInvError(null);
+                  }}
+                  placeholder="01012345678"
                   className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
                 />
               </label>
@@ -1514,14 +1733,26 @@ export const InvitationsQrScreen: React.FC<{
                   <div className="text-xs text-slate-500 mt-0.5 font-mono-num break-all">
                     {inv.code} · وحدة {inv.unitCode} · {inv.role}
                   </div>
+                  {inv.status === 'مستخدمة' && (
+                    <div className="text-[11px] text-slate-500 mt-0.5">
+                      استُخدم بواسطة: {inv.usedByName || 'عضو منضم'}
+                      {inv.usedAt ? ` · ${inv.usedAt}` : ''}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
                   <span
                     className={`text-xs font-semibold ${
-                      inv.status === 'نشطة' ? 'text-emerald-700' : 'text-slate-500'
+                      inv.status === 'مستخدمة'
+                        ? 'text-slate-500'
+                        : inv.expiresAt && inv.expiresAt < getTodayIsoDate()
+                          ? 'text-rose-700'
+                          : 'text-emerald-700'
                     }`}
                   >
-                    {inv.status}
+                    {inv.status === 'نشطة' && inv.expiresAt && inv.expiresAt < getTodayIsoDate()
+                      ? 'منتهية'
+                      : inv.status}
                   </span>
                   {isPresident && onDeleteInvitation && (
                     <button
@@ -1567,8 +1798,14 @@ export const InvitationsQrScreen: React.FC<{
                   الوحدة: {activeInv.unitCode} · الصلاحية: {activeInv.role}
                 </div>
                 <div className="text-xs text-slate-400 font-mono-num mt-0.5">
-                  صالح حتى {activeInv.expiresAt}
+                  صالح حتى {activeInv.expiresAt} · الحالة: {activeInv.status}
                 </div>
+                {activeInv.status === 'مستخدمة' && (
+                  <div className="text-xs text-slate-600 mt-1">
+                    مستهلك بواسطة: {activeInv.usedByName || 'عضو منضم'}
+                    {activeInv.usedAt ? ` (${activeInv.usedAt})` : ''}
+                  </div>
+                )}
               </div>
               {(() => {
                 const origin =
@@ -1645,10 +1882,29 @@ export const ReportsCenterScreen: React.FC<{
     'liquidity' | 'arrears' | 'expenses' | 'budget' | null
   >(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [periodFrom, setPeriodFrom] = useState<string>('');
+  const [periodTo, setPeriodTo] = useState<string>('');
 
-  const summary = computeBuildingSummary(building);
-  const currentYear = getTodayIsoDate().slice(0, 4);
-  const budget = computeBudgetVariance(building, currentYear);
+  const inRange = (dateStr: string) => {
+    const ym = (dateStr || '').slice(0, 7);
+    if (periodFrom && ym < periodFrom) return false;
+    if (periodTo && ym > periodTo) return false;
+    return true;
+  };
+
+  const hasPeriodFilter = Boolean(periodFrom || periodTo);
+  const scopedBuilding: BuildingData = hasPeriodFilter
+    ? {
+        ...building,
+        charges: building.charges.filter((c) => inRange(c.period || c.createdAt)),
+        receipts: building.receipts.filter((r) => inRange(r.issuedAt)),
+        incomeExpenses: building.incomeExpenses.filter((e) => inRange(e.date)),
+      }
+    : building;
+
+  const summary = computeBuildingSummary(scopedBuilding);
+  const currentYear = (periodFrom || periodTo || getTodayIsoDate()).slice(0, 4);
+  const budget = computeBudgetVariance(scopedBuilding, currentYear);
 
   const docs = [
     {
@@ -1656,10 +1912,13 @@ export const ReportsCenterScreen: React.FC<{
       title: 'ملخص الموقف المالي والسيولة الختامية',
       desc: 'تقرير شامل بأرصدة الصندوق والبنك والاحتياطي وإجمالي المتحصلات.',
       metric: formatEgp(summary.totalLiquidity),
-      onCsv: () => {
+      onCsv: async () => {
+        const { buildFinancialSummaryCsv, triggerFileDownload } = await import(
+          '../utils/exporters'
+        );
         triggerFileDownload(
           `${building.id}-financial-summary.csv`,
-          buildFinancialSummaryCsv(building),
+          buildFinancialSummaryCsv(scopedBuilding),
           'text/csv;charset=utf-8'
         );
         setExportNotice('تم تنزيل ملف ملخص الموقف المالي بصيغة CSV (UTF-8 BOM).');
@@ -1670,10 +1929,13 @@ export const ReportsCenterScreen: React.FC<{
       title: 'بيان متأخرات الوحدات ونسبة التحصيل',
       desc: 'ملخص التحصيل مقابل المطالبات وقائمة الوحدات ذات الرصيد المستحق.',
       metric: `نسبة التحصيل ${formatPct(summary.collectionRatePct)}`,
-      onCsv: () => {
+      onCsv: async () => {
+        const { buildUnitReceivablesCsv, triggerFileDownload } = await import(
+          '../utils/exporters'
+        );
         triggerFileDownload(
           `${building.id}-unit-receivables.csv`,
-          buildUnitReceivablesCsv(building),
+          buildUnitReceivablesCsv(scopedBuilding),
           'text/csv;charset=utf-8'
         );
         setExportNotice('تم تنزيل بيان ذمم ومتأخرات الوحدات بصيغة CSV (UTF-8 BOM).');
@@ -1684,10 +1946,13 @@ export const ReportsCenterScreen: React.FC<{
       title: 'تقرير المصروفات والإيرادات التشغيلية',
       desc: 'بيان تفصيلي بجميع بنود الصرف الإدارية والصيانة والعقود الدورية.',
       metric: formatEgp(summary.totalExpenses),
-      onCsv: () => {
+      onCsv: async () => {
+        const { buildExpensesCsv, triggerFileDownload } = await import(
+          '../utils/exporters'
+        );
         triggerFileDownload(
           `${building.id}-expenses-income.csv`,
-          buildExpensesCsv(building),
+          buildExpensesCsv(scopedBuilding),
           'text/csv;charset=utf-8'
         );
         setExportNotice('تم تنزيل سجل المصروفات والإيرادات بصيغة CSV (UTF-8 BOM).');
@@ -1696,12 +1961,15 @@ export const ReportsCenterScreen: React.FC<{
     {
       id: 'budget' as const,
       title: `تقرير الميزانية مقابل الفعلي (${budget.fiscalYear})`,
-      desc: 'مقارنة الميزانية المخططة مع المصروفات المرحّلة فعلياً وتنبيهات التجاوز.',
-      metric: `نسبة التنفيذ ${formatPct(budget.utilizationPct)} · ${budget.overrunCount} تجاوز`,
-      onCsv: () => {
+      desc: 'مقارنة الميزانية المخططة مع المصروفات المرحّلة فعلياً مع فصل الوفر عن التجاوز.',
+      metric: `وفر ${formatMinorEgp(budget.totalSavingsMinor)} · تجاوز ${formatMinorEgp(budget.totalOverrunMinor)}`,
+      onCsv: async () => {
+        const { buildBudgetVarianceCsv, triggerFileDownload } = await import(
+          '../utils/exporters'
+        );
         triggerFileDownload(
           `${building.id}-budget-variance-${currentYear}.csv`,
-          buildBudgetVarianceCsv(building, currentYear),
+          buildBudgetVarianceCsv(scopedBuilding, currentYear),
           'text/csv;charset=utf-8'
         );
         setExportNotice('تم تنزيل تقرير الميزانية مقابل الفعلي بصيغة CSV (UTF-8 BOM).');
@@ -1709,8 +1977,11 @@ export const ReportsCenterScreen: React.FC<{
     },
   ];
 
-  const handleDownloadExcelWorkbook = () => {
-    const xml = buildFinancialWorkbookExcelXml(building, currentYear);
+  const handleDownloadExcelWorkbook = async () => {
+    const { buildFinancialWorkbookExcelXml, triggerFileDownload } = await import(
+      '../utils/exporters'
+    );
+    const xml = buildFinancialWorkbookExcelXml(scopedBuilding, currentYear);
     triggerFileDownload(
       `${building.id}-financial-pack-${currentYear}.xls`,
       xml,
@@ -1729,18 +2000,71 @@ export const ReportsCenterScreen: React.FC<{
             التقارير ومركز المستندات والتصدير
           </h1>
           <p className="text-xs sm:text-sm text-slate-600 mt-1">
-            معاينة وطباعة وتصدير تقارير العقار إلى ملفات CSV و Excel (.xls) بدقة القرش.
+            معاينة وطباعة وتصدير تقارير العقار إلى ملفات CSV و Excel (.xls) و PDF بدقة القرش.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleDownloadExcelWorkbook}
-          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
-        >
-          <FileSpreadsheet className="w-4 h-4" />
-          <span>تصدير حزمة Excel الشاملة (.xls)</span>
-        </button>
+        <div className="no-print flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-white border border-slate-200 text-slate-800 text-xs font-semibold rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            <Printer className="w-4 h-4" />
+            <span>طباعة / حفظ PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleDownloadExcelWorkbook()}
+            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
+          >
+            <FileSpreadsheet className="w-4 h-4" />
+            <span>تصدير حزمة Excel (.xls)</span>
+          </button>
+        </div>
       </div>
+
+      {/* Period range filter (C6) */}
+      <div className="no-print bg-white border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row sm:items-end gap-3 text-xs">
+        <label className="space-y-1 flex-1">
+          <span className="text-slate-600 font-medium">من شهر</span>
+          <input
+            type="month"
+            value={periodFrom}
+            onChange={(e) => setPeriodFrom(e.target.value)}
+            className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num bg-white"
+          />
+        </label>
+        <label className="space-y-1 flex-1">
+          <span className="text-slate-600 font-medium">إلى شهر</span>
+          <input
+            type="month"
+            value={periodTo}
+            onChange={(e) => setPeriodTo(e.target.value)}
+            className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num bg-white"
+          />
+        </label>
+        {hasPeriodFilter && (
+          <button
+            type="button"
+            onClick={() => {
+              setPeriodFrom('');
+              setPeriodTo('');
+            }}
+            className="px-3.5 py-2.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap"
+          >
+            عرض كل الفترات
+          </button>
+        )}
+      </div>
+
+      {hasPeriodFilter && (
+        <div className="px-4 py-2.5 bg-teal-50 border border-teal-200 rounded-xl text-xs text-teal-900">
+          التقارير والتصدير مفلترة حالياً على الفترة:{' '}
+          <strong className="font-mono-num">
+            {periodFrom || 'البداية'} ← {periodTo || 'الآن'}
+          </strong>
+        </div>
+      )}
 
       {exportNotice && (
         <div className="px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center justify-between gap-3">
@@ -1780,7 +2104,7 @@ export const ReportsCenterScreen: React.FC<{
               </button>
               <button
                 type="button"
-                onClick={doc.onCsv}
+                onClick={() => void doc.onCsv()}
                 className="inline-flex items-center gap-1.5 py-2.5 px-3 border border-teal-600 bg-teal-50 text-teal-900 text-xs font-semibold rounded-lg hover:bg-teal-100 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -1806,6 +2130,9 @@ export const ReportsCenterScreen: React.FC<{
                 </h2>
                 <div className="text-xs text-slate-500 mt-0.5">
                   {building.associationName}
+                  {hasPeriodFilter
+                    ? ` · الفترة: ${periodFrom || 'البداية'} ← ${periodTo || 'الآن'}`
+                    : ''}
                 </div>
               </div>
               <button
@@ -1814,7 +2141,7 @@ export const ReportsCenterScreen: React.FC<{
                 className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 shrink-0"
               >
                 <Printer className="w-4 h-4" />
-                <span>طباعة</span>
+                <span>طباعة / PDF</span>
               </button>
             </div>
 
@@ -1856,7 +2183,7 @@ export const ReportsCenterScreen: React.FC<{
                   </span>
                 </div>
                 <div className="flex justify-between gap-2 py-2 border-b border-slate-100">
-                  <span className="text-slate-600">إجمالي المحصل</span>
+                  <span className="text-slate-600">إجمالي المحصل (بما يشمل الدفعات المقدمة)</span>
                   <span className="font-mono-num font-semibold text-emerald-700">
                     {formatEgp(summary.totalCollected)}
                   </span>
@@ -1868,7 +2195,7 @@ export const ReportsCenterScreen: React.FC<{
                   </span>
                 </div>
                 <div className="flex justify-between gap-2 py-2">
-                  <span className="text-slate-600">الدفعات المقدمة للوحدات</span>
+                  <span className="text-slate-600">دفعات مقدمة (رصيد دائن — حساب 2100)</span>
                   <span className="font-mono-num font-semibold text-teal-700">
                     {formatEgp(summary.totalAdvanceCredits)}
                   </span>
@@ -1878,7 +2205,7 @@ export const ReportsCenterScreen: React.FC<{
 
             {previewDoc === 'expenses' && (
               <div className="divide-y divide-slate-100 text-xs">
-                {building.incomeExpenses.map((e) => (
+                {scopedBuilding.incomeExpenses.map((e) => (
                   <div key={e.id} className="py-2.5 flex justify-between gap-4">
                     <div>
                       <div className="font-semibold text-slate-900">
@@ -1893,15 +2220,17 @@ export const ReportsCenterScreen: React.FC<{
                     </div>
                   </div>
                 ))}
-                {building.incomeExpenses.length === 0 && (
-                  <div className="py-6 text-center text-slate-500">لا توجد قيود مسجلة.</div>
+                {scopedBuilding.incomeExpenses.length === 0 && (
+                  <div className="py-6 text-center text-slate-500">
+                    لا توجد قيود مسجلة في هذه الفترة.
+                  </div>
                 )}
               </div>
             )}
 
             {previewDoc === 'budget' && (
               <div className="space-y-3 text-xs">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-3 bg-slate-50 rounded-lg">
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-3 bg-slate-50 rounded-lg">
                   <div>
                     <div className="text-slate-500">المخطط ({budget.fiscalYear})</div>
                     <div className="font-mono-num font-bold text-slate-900 mt-0.5">
@@ -1915,7 +2244,19 @@ export const ReportsCenterScreen: React.FC<{
                     </div>
                   </div>
                   <div>
-                    <div className="text-slate-500">الانحراف (المتبقي)</div>
+                    <div className="text-emerald-700">إجمالي الوفر</div>
+                    <div className="font-mono-num font-bold text-emerald-700 mt-0.5">
+                      {formatMinorEgp(budget.totalSavingsMinor)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-rose-700">إجمالي التجاوز</div>
+                    <div className="font-mono-num font-bold text-rose-700 mt-0.5">
+                      {formatMinorEgp(budget.totalOverrunMinor)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">صافي الانحراف</div>
                     <div
                       className={`font-mono-num font-bold mt-0.5 ${
                         budget.totalVarianceMinor < 0
@@ -1929,7 +2270,14 @@ export const ReportsCenterScreen: React.FC<{
                 </div>
                 <div className="divide-y divide-slate-100">
                   {budget.rows.map((r) => (
-                    <div key={r.category} className="py-2 flex items-center justify-between gap-3">
+                    <div
+                      key={r.category}
+                      className={`py-2 px-2 rounded flex items-center justify-between gap-3 ${
+                        r.status === 'overrun' || r.status === 'unbudgeted'
+                          ? 'bg-rose-50/60'
+                          : ''
+                      }`}
+                    >
                       <div>
                         <div className="font-semibold text-slate-900">{r.category}</div>
                         <div className="text-slate-500">

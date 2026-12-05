@@ -55,9 +55,10 @@ export default defineConfig(({command}) => {
           ],
         },
         workbox: {
-          // ADR-009 / E-01: Precache static app shell ONLY; NEVER cache tenant financial data or auth tokens
-          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          // ADR-009 / E-01: Precache static app shell ONLY; NEVER cache tenant financial data, auth tokens, or internal captures
+          maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+          globIgnores: ['assets/aistudio/**', '**/aistudio/**'],
           runtimeCaching: [
             {
               urlPattern:
@@ -66,11 +67,11 @@ export default defineConfig(({command}) => {
             },
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
+              handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'google-fonts-cache',
                 expiration: {
-                  maxEntries: 10,
+                  maxEntries: 20,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
                 },
                 cacheableResponse: {
@@ -84,7 +85,7 @@ export default defineConfig(({command}) => {
               options: {
                 cacheName: 'gstatic-fonts-cache',
                 expiration: {
-                  maxEntries: 10,
+                  maxEntries: 40,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
                 },
                 cacheableResponse: {
@@ -118,6 +119,24 @@ export default defineConfig(({command}) => {
         },
       },
     ],
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (id.includes('node_modules/firebase') || id.includes('node_modules/@firebase')) {
+              return 'firebase-vendor';
+            }
+            if (id.includes('node_modules/react') || id.includes('node_modules/react-dom')) {
+              return 'react-vendor';
+            }
+            if (id.includes('node_modules/lucide-react')) {
+              return 'ui-vendor';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

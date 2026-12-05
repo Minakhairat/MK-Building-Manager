@@ -97,7 +97,7 @@ export function mapUiRoleToBackendRole(role: string): string {
   }
 }
 
-async function compressProofImageToDataUrl(file: File): Promise<string | undefined> {
+export async function compressImageToDataUrl(file: File): Promise<string | undefined> {
   const valid = validatePaymentProofFile(file);
   if (!valid.ok) {
     throw new Error(valid.error);
@@ -161,29 +161,6 @@ export async function createSparkBuildingWorkspace(params: {
   const today = getTodayIsoDate();
   const year = today.slice(0, 4);
   const buildingId = `BLD-${Date.now().toString(36).toUpperCase()}`;
-  const personId = `p_${uid.slice(0, 10)}`;
-  const unitId = 'u_101';
-
-  const initialPerson: Person = {
-    id: personId,
-    name: params.user.displayName.slice(0, 120),
-    role: 'مالك ومقيم',
-    phone: '',
-    email: params.user.email,
-    nationalIdMasked: '••••••••••••',
-  };
-
-  const initialUnit: Unit = {
-    id: unitId,
-    code: '101',
-    floor: 'الأول',
-    type: 'سكني',
-    areaSqm: 140,
-    ownershipSharePct: 100,
-    ownerId: personId,
-    status: 'مشغولة بالمالك',
-    monthlyBaseDuesEgp: 0,
-  };
 
   const linkedAt = new Date().toISOString();
   const link: HubBuildingLink = {
@@ -230,7 +207,7 @@ export async function createSparkBuildingWorkspace(params: {
     name: params.user.displayName.slice(0, 120),
     email: params.user.email.slice(0, 254),
     role: 'association_president',
-    unitSummary: '101',
+    unitSummary: 'رئيس الاتحاد',
     status: 'active',
     joinedAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -238,9 +215,10 @@ export async function createSparkBuildingWorkspace(params: {
 
   batch.set(doc(sdk.db, 'users', uid, 'buildingLinks', buildingId), link);
 
+  // B3: New buildings start completely clean with zero pre-seeded units, people, charges, or balances
   const sectionSeed: Record<LedgerSectionId, unknown[]> = {
-    units: [stripUndefined(initialUnit)],
-    people: [stripUndefined(initialPerson)],
+    units: [],
+    people: [],
     charges: [],
     payments: [],
     expenses: [],
@@ -411,15 +389,20 @@ export async function subscribeSparkWorkspace(
     )
   );
 
-  // 3. Ledger sections
-  unsubs.push(
-    onSnapshot(
-      query(collection(sdk.db, 'workspaces', buildingId, 'ledger'), limit(20)),
-      (snap) => {
-        for (const docSnap of snap.docs) {
+  // 3. Ledger sections — scoped by role (A2/A6: owner & tenant NEVER read expenses or operations)
+  const allowedLedgerSections: LedgerSectionId[] = isBoardOrFinance
+    ? ['units', 'people', 'charges', 'payments', 'expenses', 'operations', 'governance']
+    : ['units', 'people', 'charges', 'payments', 'governance'];
+
+  for (const secId of allowedLedgerSections) {
+    unsubs.push(
+      onSnapshot(
+        doc(sdk.db, 'workspaces', buildingId, 'ledger', secId),
+        (docSnap) => {
+          if (!docSnap.exists()) return;
           const d = docSnap.data() as { sectionId?: LedgerSectionId; items?: Array<Record<string, unknown>> };
           const items = Array.isArray(d.items) ? d.items : [];
-          switch (d.sectionId ?? docSnap.id) {
+          switch (d.sectionId ?? secId) {
             case 'units':
               state.units = items as unknown as Unit[];
               break;
@@ -480,12 +463,12 @@ export async function subscribeSparkWorkspace(
               break;
             }
           }
-        }
-        emit();
-      },
-      (err) => callbacks.onError(err.message)
-    )
-  );
+          emit();
+        },
+        (err) => callbacks.onError(err.message)
+      )
+    );
+  }
 
   // 4. Members subcollection
   unsubs.push(
@@ -538,6 +521,7 @@ export async function subscribeSparkWorkspace(
               unitCode: String(inv.unitCode ?? ''),
               expiresAt: String(inv.expiresAt ?? today),
               status: statusMap[String(inv.status)] ?? 'نشطة',
+              usedByUid: inv.usedByUid ? String(inv.usedByUid) : undefined,
             };
           });
           emit();
@@ -576,6 +560,8 @@ export async function subscribeSparkWorkspace(
             accountId: (s.accountId ?? 'bank') as FinancialAccountId,
             notes: s.notes ? String(s.notes) : undefined,
             rejectionReason: s.rejectionReason ? String(s.rejectionReason) : undefined,
+            submittedByUid: s.submittedByUid ? String(s.submittedByUid) : undefined,
+            proofPreviewDataUrl: s.proofPreviewDataUrl ? String(s.proofPreviewDataUrl) : undefined,
           };
         });
         emit();
@@ -601,6 +587,10 @@ export async function subscribeSparkWorkspace(
             reportedBy: String(t.reportedBy ?? ''),
             createdAt: String(t.reportedAt ?? today),
             estimatedCostEgp: Number(t.estimatedCostEgp ?? 0),
+            photoDataUrl: t.photoDataUrl ? String(t.photoDataUrl) : undefined,
+            assignedTo: t.assignedTo ? String(t.assignedTo) : undefined,
+            closedAt: t.closedAt ? String(t.closedAt) : undefined,
+            updatedAt: t.updatedAt ? String(t.updatedAt) : undefined,
           };
         });
         emit();
@@ -722,7 +712,7 @@ export async function sparkSubmitPaymentProof(params: {
   const today = getTodayIsoDate();
   const submissionId = `sub_${Date.now().toString(36)}`;
   const proofPreviewDataUrl = params.proofFile
-    ? await compressProofImageToDataUrl(params.proofFile)
+    ? await compressImageToDataUrl(params.proofFile)
     : undefined;
 
   const docData: Record<string, unknown> = {
@@ -763,7 +753,7 @@ export async function sparkSubmitPaymentProof(params: {
 export async function sparkUpdateSubmissionStatus(
   buildingId: string,
   submissionId: string,
-  status: 'معتمد' | 'مرفوض',
+  status: 'قيد المراجعة' | 'معتمد' | 'مرفوض',
   rejectionReason?: string
 ): Promise<void> {
   const sdk = await ensureHubReady();
@@ -792,25 +782,34 @@ export async function sparkCreateTicket(params: {
   priority: MaintenanceTicket['priority'];
   reportedBy: string;
   estimatedCostEgp: number;
+  photoDataUrl?: string;
+  assignedTo?: string;
 }): Promise<void> {
   const sdk = await ensureHubReady();
   if (!sdk || !sdk.auth.currentUser) return;
   const uid = sdk.auth.currentUser.uid;
   const ticketId = `tk_${Date.now().toString(36)}`;
+  const docData: Record<string, unknown> = {
+    ticketId,
+    ticketCode: params.ticketCode.slice(0, 32),
+    title: params.title.trim().slice(0, 160),
+    area: params.area.trim().slice(0, 100),
+    priority: params.priority,
+    status: 'مفتوحة',
+    reportedBy: params.reportedBy.trim().slice(0, 120),
+    reportedByUid: uid,
+    reportedAt: getTodayIsoDate(),
+    estimatedCostEgp: Math.max(0, Number(params.estimatedCostEgp) || 0),
+    createdAt: serverTimestamp(),
+  };
+  if (params.photoDataUrl) {
+    docData.photoDataUrl = params.photoDataUrl.slice(0, 350000);
+  }
+  if (params.assignedTo?.trim()) {
+    docData.assignedTo = params.assignedTo.trim().slice(0, 120);
+  }
   try {
-    await setDoc(doc(sdk.db, 'workspaces', params.buildingId, 'tickets', ticketId), {
-      ticketId,
-      ticketCode: params.ticketCode.slice(0, 32),
-      title: params.title.trim().slice(0, 160),
-      area: params.area.trim().slice(0, 100),
-      priority: params.priority,
-      status: 'مفتوحة',
-      reportedBy: params.reportedBy.trim().slice(0, 120),
-      reportedByUid: uid,
-      reportedAt: getTodayIsoDate(),
-      estimatedCostEgp: Math.max(0, Number(params.estimatedCostEgp) || 0),
-      createdAt: serverTimestamp(),
-    });
+    await setDoc(doc(sdk.db, 'workspaces', params.buildingId, 'tickets', ticketId), docData);
   } catch (error) {
     handleFirestoreError(
       sdk.auth,
@@ -828,8 +827,14 @@ export async function sparkUpdateTicketStatus(
 ): Promise<void> {
   const sdk = await ensureHubReady();
   if (!sdk || !sdk.auth.currentUser) return;
+  const today = getTodayIsoDate();
+  const patch: Record<string, unknown> = {
+    status,
+    updatedAt: today,
+    closedAt: status === 'مغلقة' ? today : '',
+  };
   try {
-    await updateDoc(doc(sdk.db, 'workspaces', buildingId, 'tickets', ticketId), { status });
+    await updateDoc(doc(sdk.db, 'workspaces', buildingId, 'tickets', ticketId), patch);
   } catch (error) {
     handleFirestoreError(
       sdk.auth,
@@ -843,17 +848,32 @@ export async function sparkUpdateTicketStatus(
 export async function sparkUpdateTicket(
   buildingId: string,
   ticketId: string,
-  patch: Partial<Pick<MaintenanceTicket, 'title' | 'area' | 'priority' | 'status' | 'estimatedCostEgp'>>
+  patch: Partial<
+    Pick<
+      MaintenanceTicket,
+      'title' | 'area' | 'priority' | 'status' | 'estimatedCostEgp' | 'assignedTo' | 'photoDataUrl' | 'closedAt'
+    >
+  >
 ): Promise<void> {
   const sdk = await ensureHubReady();
   if (!sdk || !sdk.auth.currentUser) return;
-  const cleanPatch: Record<string, unknown> = {};
+  const today = getTodayIsoDate();
+  const cleanPatch: Record<string, unknown> = { updatedAt: today };
   if (patch.title !== undefined) cleanPatch.title = patch.title.trim().slice(0, 160);
   if (patch.area !== undefined) cleanPatch.area = patch.area.trim().slice(0, 100);
   if (patch.priority !== undefined) cleanPatch.priority = patch.priority;
-  if (patch.status !== undefined) cleanPatch.status = patch.status;
+  if (patch.status !== undefined) {
+    cleanPatch.status = patch.status;
+    cleanPatch.closedAt = patch.status === 'مغلقة' ? (patch.closedAt || today) : '';
+  }
   if (patch.estimatedCostEgp !== undefined) {
     cleanPatch.estimatedCostEgp = Math.max(0, Number(patch.estimatedCostEgp) || 0);
+  }
+  if (patch.assignedTo !== undefined) {
+    cleanPatch.assignedTo = patch.assignedTo.trim().slice(0, 120);
+  }
+  if (patch.photoDataUrl !== undefined) {
+    cleanPatch.photoDataUrl = patch.photoDataUrl.slice(0, 350000);
   }
   try {
     await updateDoc(doc(sdk.db, 'workspaces', buildingId, 'tickets', ticketId), cleanPatch);
@@ -975,9 +995,13 @@ export async function sparkRedeemInvite(params: {
       role?: string;
       unitCode?: string;
       status?: string;
+      expiresAt?: string;
     };
     if (inv.status !== 'active') {
-      return { ok: false, error: 'هذا الكود تم استخدامه مسبقًا أو انتهت صلاحيته.' };
+      return { ok: false, error: 'تم استخدام كود الدعوة هذا مسبقًا أو تم إلغاؤه ولا يمكن إعادة استخدامه.' };
+    }
+    if (inv.expiresAt && inv.expiresAt < getTodayIsoDate()) {
+      return { ok: false, error: 'انتهت صلاحية كود الدعوة هذا. يرجى طلب كود دعوة جديد من الإدارة.' };
     }
 
     const backendRole = String(inv.role ?? 'owner');
@@ -1003,7 +1027,12 @@ export async function sparkRedeemInvite(params: {
       joinedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    batch.update(inviteRef, { status: 'used' });
+    // A5: Mark invite consumed with consumer UID & server timestamp (enforced by Firestore rules)
+    batch.update(inviteRef, {
+      status: 'used',
+      usedByUid: uid,
+      usedAt: serverTimestamp(),
+    });
     batch.set(doc(sdk.db, 'users', uid, 'buildingLinks', cleanBuildingId), link);
     await batch.commit();
 
@@ -1016,6 +1045,47 @@ export async function sparkRedeemInvite(params: {
   } catch (error) {
     const message = error instanceof Error ? error.message : 'تعذر تفعيل الدعوة.';
     return { ok: false, error: message };
+  }
+}
+
+export async function sparkRenameWorkspace(
+  buildingId: string,
+  uid: string,
+  newName: string
+): Promise<void> {
+  const sdk = await ensureHubReady();
+  if (!sdk || !sdk.auth.currentUser) return;
+  const cleanName = newName.trim().slice(0, 140);
+  if (cleanName.length < 2) {
+    throw new Error('يجب أن لا يقل اسم العمارة عن حرفين.');
+  }
+  const batch = writeBatch(sdk.db);
+  batch.update(doc(sdk.db, 'workspaces', buildingId), {
+    name: cleanName,
+    updatedAt: serverTimestamp(),
+  });
+  batch.update(doc(sdk.db, 'users', uid, 'buildingLinks', buildingId), {
+    buildingName: cleanName,
+  });
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(sdk.auth, error, OperationType.UPDATE, `workspaces/${buildingId}`);
+  }
+}
+
+export async function sparkArchiveWorkspaceLink(uid: string, buildingId: string): Promise<void> {
+  const sdk = await ensureHubReady();
+  if (!sdk || !sdk.auth.currentUser) return;
+  try {
+    await deleteDoc(doc(sdk.db, 'users', uid, 'buildingLinks', buildingId));
+  } catch (error) {
+    handleFirestoreError(
+      sdk.auth,
+      error,
+      OperationType.DELETE,
+      `users/${uid}/buildingLinks/${buildingId}`
+    );
   }
 }
 

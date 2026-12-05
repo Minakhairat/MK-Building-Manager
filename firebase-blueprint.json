@@ -118,7 +118,9 @@
         "status": { "type": "string", "enum": ["active", "revoked", "used"], "maxLength": 16 },
         "expiresAt": { "type": "string", "maxLength": 40 },
         "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "usedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "usedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["code", "buildingId", "buildingName", "role", "status", "expiresAt", "createdByUid", "createdAt"]
     },
@@ -161,6 +163,10 @@
         "reportedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "reportedAt": { "type": "string", "maxLength": 40 },
         "estimatedCostEgp": { "type": "number" },
+        "photoDataUrl": { "type": "string", "maxLength": 350000 },
+        "assignedTo": { "type": "string", "maxLength": 120 },
+        "closedAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ticketId", "ticketCode", "title", "area", "priority", "status", "reportedBy", "reportedByUid", "reportedAt", "estimatedCostEgp", "createdAt"]
