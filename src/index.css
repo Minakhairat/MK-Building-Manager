@@ -1,9 +1,16 @@
 @import "tailwindcss";
 
 @layer base {
+  html,
+  body {
+    overflow-x: clip;
+    max-width: 100%;
+  }
+
   html {
     font-family: "IBM Plex Sans Arabic", system-ui, -apple-system, sans-serif;
     direction: rtl;
+    -webkit-text-size-adjust: 100%;
   }
 
   h1,

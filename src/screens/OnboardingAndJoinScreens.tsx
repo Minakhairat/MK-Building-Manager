@@ -201,18 +201,18 @@ export const BuildingOnboardingWizardScreen: React.FC<{
   };
 
   return (
-    <div className="max-w-3xl mx-auto space-y-6 pb-8">
+    <div className="max-w-3xl mx-auto space-y-5 sm:space-y-6 pb-8">
       <div>
-        <h1 className="font-display text-2xl font-bold text-slate-900">
+        <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
           إنشاء عمارة جديدة بقاعدة بيانات مستقلة
         </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          معالج مبسط من 4 خطوات لتجهيز عمارتك وربطها بحساب Firebase مستقل يخص اتحاد الملاك وحده — دون إدخال أي مفاتيح تقنية يدوياً.
+        <p className="text-xs sm:text-sm text-slate-600 mt-1 leading-relaxed">
+          تبدأ العمارة الجديدة برصيد 0 ج.م دون تحميل أي وحدة أي مبالغ إلا بعد إصدار مطالبة رسمية منك.
         </p>
       </div>
 
       {/* Stepper Indicator */}
-      <div className="grid grid-cols-4 gap-2">
+      <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
         {[
           { num: 1, label: 'بيانات العمارة' },
           { num: 2, label: 'ميثاق الملكية' },
@@ -224,7 +224,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
           return (
             <div
               key={item.num}
-              className={`border rounded-xl p-3 text-center transition-colors ${
+              className={`border rounded-xl p-2 sm:p-3 text-center transition-colors min-w-0 ${
                 active
                   ? 'bg-teal-50 border-teal-600 text-teal-900'
                   : done
@@ -232,10 +232,10 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                     : 'bg-white border-slate-200 text-slate-400'
               }`}
             >
-              <div className="font-mono-num text-xs font-bold">
+              <div className="font-mono-num text-[11px] sm:text-xs font-bold">
                 {done ? '✓' : `0${item.num}`}
               </div>
-              <div className="text-xs font-semibold mt-0.5 truncate">{item.label}</div>
+              <div className="text-[10px] sm:text-xs font-semibold mt-0.5 truncate">{item.label}</div>
             </div>
           );
         })}
@@ -243,8 +243,8 @@ export const BuildingOnboardingWizardScreen: React.FC<{
 
       {/* Step 1: Building Details */}
       {step === 1 && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
-          <h2 className="font-display text-lg font-bold text-slate-900">
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 space-y-4 sm:space-y-5">
+          <h2 className="font-display text-base sm:text-lg font-bold text-slate-900">
             1. أدخل البيانات الأساسية للعمارة
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-sm">
@@ -372,7 +372,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
 
       {/* Step 2: Non-Delegable Sovereignty Charter */}
       {step === 2 && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 space-y-5">
           <div className="flex items-start gap-3">
             <ShieldCheck className="w-6 h-6 text-teal-700 shrink-0 mt-0.5" />
             <div>
@@ -437,11 +437,11 @@ export const BuildingOnboardingWizardScreen: React.FC<{
             </div>
           )}
 
-          <div className="flex items-center justify-between pt-3 border-t border-slate-100">
+          <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-2.5 pt-3 border-t border-slate-100">
             <button
               type="button"
               onClick={() => setStep(1)}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700 hover:bg-slate-50"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700 hover:bg-slate-50"
             >
               <ArrowRight className="w-4 h-4" />
               <span>السابق</span>
@@ -450,7 +450,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
               type="button"
               disabled={!canProceedStep2 || wizardBusy}
               onClick={() => void handleProceedToStep3()}
-              className="inline-flex items-center gap-2 px-5 py-2.5 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800 disabled:opacity-40"
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800 disabled:opacity-40"
             >
               <span>{wizardBusy ? 'جارٍ تجهيز جلسة الربط...' : 'التالي: الربط التلقائي الآمن'}</span>
               <ArrowLeft className="w-4 h-4" />
@@ -461,7 +461,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
 
       {/* Step 3: Automated Cloud Shell Pairing (Zero Manual Key Entry) */}
       {step === 3 && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-6 space-y-5">
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 space-y-5">
           <div>
             <h2 className="font-display text-lg font-bold text-slate-900">
               3. خطوة الربط التلقائي (بدون إدخال أي مفاتيح)
@@ -561,7 +561,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
 
       {/* Step 4: Success */}
       {step === 4 && (
-        <div className="bg-white border border-slate-200 rounded-2xl p-8 text-center space-y-5">
+        <div className="bg-white border border-slate-200 rounded-2xl p-5 sm:p-8 text-center space-y-5">
           <div className="w-14 h-14 rounded-full bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center mx-auto">
             <CheckCircle2 className="w-8 h-8" />
           </div>
@@ -728,7 +728,7 @@ export const JoinBuildingScreen: React.FC<{
 
       <form
         onSubmit={(e) => void handleJoin(e)}
-        className="bg-white border border-slate-200 rounded-2xl p-6 space-y-4"
+        className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 space-y-4"
       >
         {error && (
           <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">

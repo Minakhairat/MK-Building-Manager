@@ -60,6 +60,13 @@ service cloud.firestore {
             || workspaceMemberDoc(buildingId).data.role == 'treasurer');
     }
 
+    function isWorkspaceBoardOrFinance(buildingId) {
+      return isActiveWorkspaceMember(buildingId)
+        && (workspaceMemberDoc(buildingId).data.role == 'association_president'
+            || workspaceMemberDoc(buildingId).data.role == 'treasurer'
+            || workspaceMemberDoc(buildingId).data.role == 'manager');
+    }
+
     function isWorkspacePresident(buildingId) {
       return isActiveWorkspaceMember(buildingId)
         && workspaceMemberDoc(buildingId).data.role == 'association_president';
@@ -261,7 +268,7 @@ service cloud.firestore {
         && isValidSparkWorkspace(incoming(), buildingId)
         && (
           isPlatformAdmin() || (
-            isWorkspaceFinanceAdmin(buildingId)
+            isWorkspaceBoardOrFinance(buildingId)
             && incoming().buildingId == existing().buildingId
             && incoming().ownerUid == existing().ownerUid
             && incoming().createdAt == existing().createdAt
@@ -353,7 +360,7 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedByUid', 'updatedAt'])
           && (
             isPlatformAdmin() ||
-            isWorkspaceFinanceAdmin(buildingId) ||
+            isWorkspaceBoardOrFinance(buildingId) ||
             (isActiveWorkspaceMember(buildingId) && sectionId == 'governance')
           );
         allow delete: if false;
@@ -362,7 +369,7 @@ service cloud.firestore {
       // Invitations (non-listable by outsiders; specific code readable by signed-in user to redeem)
       match /invites/{inviteCode} {
         allow get: if isValidId(buildingId) && isValidId(inviteCode) && isVerifiedUser();
-        allow list: if isValidId(buildingId) && (isWorkspaceFinanceAdmin(buildingId) || isPlatformAdmin());
+        allow list: if isValidId(buildingId) && (isWorkspaceBoardOrFinance(buildingId) || isPlatformAdmin());
         allow create: if isValidId(buildingId)
           && isValidId(inviteCode)
           && isWorkspaceFinanceAdmin(buildingId)
@@ -386,15 +393,15 @@ service cloud.firestore {
               && existsAfter(/databases/$(database)/documents/workspaces/$(buildingId)/members/$(request.auth.uid))
             )
           );
-        allow delete: if false;
+        allow delete: if isValidId(buildingId) && isValidId(inviteCode) && (isWorkspacePresident(buildingId) || isPlatformAdmin());
       }
 
       // Resident Payment Submissions
       match /submissions/{submissionId} {
         allow get: if isValidId(buildingId) && isValidId(submissionId)
-          && (isWorkspaceFinanceAdmin(buildingId) || (isActiveWorkspaceMember(buildingId) && existing().submittedByUid == request.auth.uid) || isPlatformAdmin());
+          && (isWorkspaceBoardOrFinance(buildingId) || (isActiveWorkspaceMember(buildingId) && existing().submittedByUid == request.auth.uid) || isPlatformAdmin());
         allow list: if isValidId(buildingId)
-          && (isWorkspaceFinanceAdmin(buildingId) || (isActiveWorkspaceMember(buildingId) && resource.data.submittedByUid == request.auth.uid) || isPlatformAdmin());
+          && (isWorkspaceBoardOrFinance(buildingId) || (isActiveWorkspaceMember(buildingId) && resource.data.submittedByUid == request.auth.uid) || isPlatformAdmin());
         allow create: if isValidId(buildingId)
           && isValidId(submissionId)
           && isActiveWorkspaceMember(buildingId)
@@ -411,7 +418,7 @@ service cloud.firestore {
           && incoming().submittedByUid == existing().submittedByUid
           && incoming().createdAt == existing().createdAt
           && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rejectionReason']);
-        allow delete: if false;
+        allow delete: if isValidId(buildingId) && isValidId(submissionId) && (isWorkspacePresident(buildingId) || isPlatformAdmin());
       }
 
       // Maintenance Tickets
@@ -427,12 +434,12 @@ service cloud.firestore {
         allow update: if isValidId(buildingId)
           && isValidId(ticketId)
           && isValidMaintenanceTicket(incoming(), ticketId)
-          && isWorkspaceFinanceAdmin(buildingId)
+          && isWorkspaceBoardOrFinance(buildingId)
           && incoming().ticketId == existing().ticketId
           && incoming().reportedByUid == existing().reportedByUid
           && incoming().createdAt == existing().createdAt
-          && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'priority', 'estimatedCostEgp']);
-        allow delete: if false;
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'area', 'priority', 'status', 'estimatedCostEgp']);
+        allow delete: if isValidId(buildingId) && isValidId(ticketId) && (isWorkspacePresident(buildingId) || isPlatformAdmin());
       }
     }
 

@@ -93,7 +93,7 @@
     },
     "SparkLedgerSection": {
       "title": "SparkLedgerSection",
-      "description": "Native-map accounting section document (units, people, charges, payments, expenses, operations, governance).",
+      "description": "Native-map accounting section document (units, people, charges, payments, expenses, operations, governance including meetings and president oversightLog records).",
       "type": "object",
       "properties": {
         "sectionId": { "type": "string", "enum": ["units", "people", "charges", "payments", "expenses", "operations", "governance"], "maxLength": 24 },

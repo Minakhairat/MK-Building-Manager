@@ -1,5 +1,6 @@
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   limit,
@@ -27,6 +28,7 @@ import type {
   Invitation,
   MaintenanceTicket,
   MeetingAgendaItem,
+  OversightChangeRecord,
   PaymentAllocationRecord,
   PaymentSubmission,
   Person,
@@ -158,7 +160,6 @@ export async function createSparkBuildingWorkspace(params: {
   const uid = sdk.auth.currentUser.uid;
   const today = getTodayIsoDate();
   const year = today.slice(0, 4);
-  const period = today.slice(0, 7);
   const buildingId = `BLD-${Date.now().toString(36).toUpperCase()}`;
   const personId = `p_${uid.slice(0, 10)}`;
   const unitId = 'u_101';
@@ -181,20 +182,7 @@ export async function createSparkBuildingWorkspace(params: {
     ownershipSharePct: 100,
     ownerId: personId,
     status: 'مشغولة بالمالك',
-    monthlyBaseDuesEgp: 1000,
-  };
-
-  const initialCharge: ChargeItem = {
-    id: `ch_${Date.now()}`,
-    unitId,
-    period,
-    title: 'اشتراك صيانة شهري',
-    category: 'اشتراك شهري',
-    method: 'equal',
-    amountEgp: 1000,
-    amountMinor: 100000,
-    dueDate: today,
-    createdAt: today,
+    monthlyBaseDuesEgp: 0,
   };
 
   const linkedAt = new Date().toISOString();
@@ -253,7 +241,7 @@ export async function createSparkBuildingWorkspace(params: {
   const sectionSeed: Record<LedgerSectionId, unknown[]> = {
     units: [stripUndefined(initialUnit)],
     people: [stripUndefined(initialPerson)],
-    charges: [{ kind: 'charge', data: stripUndefined(initialCharge) }],
+    charges: [],
     payments: [],
     expenses: [],
     operations: [],
@@ -319,8 +307,10 @@ export async function subscribeSparkWorkspace(
   }
 
   let currentRole: DemoRole = mapBackendRoleToUiRole(initialMember.role);
-  const isFinanceAdmin =
-    initialMember.role === 'association_president' || initialMember.role === 'treasurer';
+  const isBoardOrFinance =
+    initialMember.role === 'association_president' ||
+    initialMember.role === 'treasurer' ||
+    initialMember.role === 'manager';
 
   const today = getTodayIsoDate();
   const state: BuildingData = {
@@ -357,6 +347,7 @@ export async function subscribeSparkWorkspace(
     incomeExpenses: [],
     budgetLines: [],
     auditLog: [],
+    oversightLog: [],
     tickets: [],
     suppliers: [],
     inventory: [],
@@ -473,9 +464,21 @@ export async function subscribeSparkWorkspace(
                 .filter((i) => i.kind === 'inventory')
                 .map((i) => i.data as InventoryItem);
               break;
-            case 'governance':
-              state.meetings = items as unknown as MeetingAgendaItem[];
+            case 'governance': {
+              const hasKind = items.some((i) => typeof i.kind === 'string');
+              if (hasKind) {
+                state.meetings = items
+                  .filter((i) => i.kind === 'meeting')
+                  .map((i) => i.data as MeetingAgendaItem);
+                state.oversightLog = items
+                  .filter((i) => i.kind === 'oversight')
+                  .map((i) => i.data as OversightChangeRecord);
+              } else {
+                state.meetings = items as unknown as MeetingAgendaItem[];
+                state.oversightLog = [];
+              }
               break;
+            }
           }
         }
         emit();
@@ -506,8 +509,8 @@ export async function subscribeSparkWorkspace(
     )
   );
 
-  // 5. Invitations (Finance Admin only)
-  if (isFinanceAdmin) {
+  // 5. Invitations (Board & Finance oversight access)
+  if (isBoardOrFinance) {
     unsubs.push(
       onSnapshot(
         query(collection(sdk.db, 'workspaces', buildingId, 'invites'), limit(100)),
@@ -545,7 +548,7 @@ export async function subscribeSparkWorkspace(
   }
 
   // 6. Payment Submissions (scoped by role to match Security Rules)
-  const subQuery = isFinanceAdmin
+  const subQuery = isBoardOrFinance
     ? query(collection(sdk.db, 'workspaces', buildingId, 'submissions'), limit(200))
     : query(
         collection(sdk.db, 'workspaces', buildingId, 'submissions'),
@@ -677,7 +680,12 @@ export async function persistSparkBuildingChanges(
         ];
         break;
       case 'governance':
-        items = building.meetings.map((m) => stripUndefined(m));
+        items = [
+          ...building.meetings.map((m) => ({ kind: 'meeting', data: stripUndefined(m) })),
+          ...(building.oversightLog ?? [])
+            .slice(0, 150)
+            .map((o) => ({ kind: 'oversight', data: stripUndefined(o) })),
+        ];
         break;
     }
 
@@ -828,6 +836,78 @@ export async function sparkUpdateTicketStatus(
       error,
       OperationType.UPDATE,
       `workspaces/${buildingId}/tickets/${ticketId}`
+    );
+  }
+}
+
+export async function sparkUpdateTicket(
+  buildingId: string,
+  ticketId: string,
+  patch: Partial<Pick<MaintenanceTicket, 'title' | 'area' | 'priority' | 'status' | 'estimatedCostEgp'>>
+): Promise<void> {
+  const sdk = await ensureHubReady();
+  if (!sdk || !sdk.auth.currentUser) return;
+  const cleanPatch: Record<string, unknown> = {};
+  if (patch.title !== undefined) cleanPatch.title = patch.title.trim().slice(0, 160);
+  if (patch.area !== undefined) cleanPatch.area = patch.area.trim().slice(0, 100);
+  if (patch.priority !== undefined) cleanPatch.priority = patch.priority;
+  if (patch.status !== undefined) cleanPatch.status = patch.status;
+  if (patch.estimatedCostEgp !== undefined) {
+    cleanPatch.estimatedCostEgp = Math.max(0, Number(patch.estimatedCostEgp) || 0);
+  }
+  try {
+    await updateDoc(doc(sdk.db, 'workspaces', buildingId, 'tickets', ticketId), cleanPatch);
+  } catch (error) {
+    handleFirestoreError(
+      sdk.auth,
+      error,
+      OperationType.UPDATE,
+      `workspaces/${buildingId}/tickets/${ticketId}`
+    );
+  }
+}
+
+export async function sparkDeleteTicket(buildingId: string, ticketId: string): Promise<void> {
+  const sdk = await ensureHubReady();
+  if (!sdk || !sdk.auth.currentUser) return;
+  try {
+    await deleteDoc(doc(sdk.db, 'workspaces', buildingId, 'tickets', ticketId));
+  } catch (error) {
+    handleFirestoreError(
+      sdk.auth,
+      error,
+      OperationType.DELETE,
+      `workspaces/${buildingId}/tickets/${ticketId}`
+    );
+  }
+}
+
+export async function sparkDeleteInvite(buildingId: string, inviteCode: string): Promise<void> {
+  const sdk = await ensureHubReady();
+  if (!sdk || !sdk.auth.currentUser) return;
+  try {
+    await deleteDoc(doc(sdk.db, 'workspaces', buildingId, 'invites', inviteCode));
+  } catch (error) {
+    handleFirestoreError(
+      sdk.auth,
+      error,
+      OperationType.DELETE,
+      `workspaces/${buildingId}/invites/${inviteCode}`
+    );
+  }
+}
+
+export async function sparkDeleteSubmission(buildingId: string, submissionId: string): Promise<void> {
+  const sdk = await ensureHubReady();
+  if (!sdk || !sdk.auth.currentUser) return;
+  try {
+    await deleteDoc(doc(sdk.db, 'workspaces', buildingId, 'submissions', submissionId));
+  } catch (error) {
+    handleFirestoreError(
+      sdk.auth,
+      error,
+      OperationType.DELETE,
+      `workspaces/${buildingId}/submissions/${submissionId}`
     );
   }
 }

@@ -192,7 +192,7 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
   };
 
   const handleOpenPayModal = () => {
-    setPayAmount(visibleOutstandingEgp > 0 ? String(Math.round(visibleOutstandingEgp)) : '1200');
+    setPayAmount(visibleOutstandingEgp > 0 ? String(Math.round(visibleOutstandingEgp)) : '');
     setPayRef('');
     setPayNotes('');
     clearProofSelection();
@@ -253,25 +253,25 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
   }
 
   return (
-    <div className="space-y-6 pb-8">
+    <div className="space-y-5 sm:space-y-6 pb-8">
       {/* Greeting & Unit Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <p className="text-xs font-medium text-slate-500">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-slate-500 truncate">
             {building.name} · {isTenant ? 'حساب مستأجر' : 'حساب مالك وحدة'}
           </p>
-          <h1 className="font-display text-2xl font-bold text-slate-900 mt-0.5">
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 mt-0.5 truncate">
             أهلاً بك، {residentName}
           </h1>
         </div>
 
         {visibleUnits.length > 1 && (
-          <div className="flex items-center gap-2">
-            <span className="text-xs text-slate-500">الشقة:</span>
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <span className="text-xs text-slate-500 shrink-0">الشقة:</span>
             <select
               value={activeUnit.id}
               onChange={(e) => onSelectUnit(e.target.value)}
-              className="px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm font-medium text-slate-900"
+              className="flex-1 sm:flex-none px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-sm font-medium text-slate-900"
             >
               {visibleUnits.map((u) => (
                 <option key={u.id} value={u.id}>
@@ -300,12 +300,12 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
       )}
 
       {/* Banking-Style Primary Hero Balance Card */}
-      <section className="bg-white border border-slate-200 rounded-2xl p-6 sm:p-7 space-y-6">
-        <div className="flex flex-wrap items-start justify-between gap-4">
-          <div className="space-y-1.5">
+      <section className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-7 space-y-5 sm:space-y-6">
+        <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+          <div className="space-y-1.5 min-w-0">
             <div className="flex items-center gap-2 text-xs text-slate-500">
-              <Home className="w-4 h-4 text-teal-700" />
-              <span>
+              <Home className="w-4 h-4 text-teal-700 shrink-0" />
+              <span className="truncate">
                 شقة <strong className="font-mono-num text-slate-800">{activeUnit.code}</strong> ·{' '}
                 {activeUnit.floor} · {activeUnit.areaSqm} م²
               </span>
@@ -314,7 +314,7 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
               {visibleOutstandingEgp > 0 ? 'المطلوب سداده الآن' : 'حالة الحساب'}
             </div>
             <div
-              className={`font-mono-num text-3xl sm:text-4xl font-bold tracking-tight ${
+              className={`font-mono-num text-2xl sm:text-4xl font-bold tracking-tight ${
                 visibleOutstandingEgp > 0 ? 'text-slate-900' : 'text-emerald-700'
               }`}
             >
@@ -323,7 +323,7 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
                 : 'خالص بالكامل (0 ج.م)'}
             </div>
             {!isTenant && unitFin && unitFin.advanceCreditEgp > 0 && (
-              <p className="text-sm text-teal-800 font-medium">
+              <p className="text-xs sm:text-sm text-teal-800 font-medium">
                 رصيدك المقدم لدى الاتحاد:{' '}
                 <span className="font-mono-num font-bold">
                   {formatEgp(unitFin.advanceCreditEgp)}
@@ -337,11 +337,11 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 w-full lg:w-auto">
             <button
               type="button"
               onClick={handleOpenPayModal}
-              className="inline-flex items-center gap-2 px-5 py-3 bg-teal-700 text-white text-sm font-semibold rounded-xl hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
+              className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-2 px-4 sm:px-5 py-3 bg-teal-700 text-white text-sm font-semibold rounded-xl hover:bg-teal-800 transition-colors whitespace-nowrap"
             >
               <Send className="w-4 h-4" />
               <span>إرسال إثبات سداد</span>
@@ -350,19 +350,19 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
               href={whatsappHref}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-2 px-4 py-3 bg-white border border-slate-200 text-slate-800 text-sm font-semibold rounded-xl hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 px-3 sm:px-4 py-3 bg-white border border-slate-200 text-slate-800 text-xs sm:text-sm font-semibold rounded-xl hover:bg-slate-50 transition-colors whitespace-nowrap"
             >
-              <MessageCircle className="w-4 h-4 text-emerald-700" />
-              <span>مشاركة عبر واتساب</span>
+              <MessageCircle className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>واتساب</span>
             </a>
             <button
               type="button"
               onClick={handleCopySummary}
-              className="inline-flex items-center gap-1.5 px-3.5 py-3 bg-white border border-slate-200 text-slate-700 text-xs font-medium rounded-xl hover:bg-slate-50 whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-3 bg-white border border-slate-200 text-slate-700 text-xs font-medium rounded-xl hover:bg-slate-50 whitespace-nowrap"
               title="نسخ ملخص الحساب"
             >
-              <Copy className="w-4 h-4" />
-              <span>{copiedNotice ? 'تم النسخ' : 'نسخ'}</span>
+              <Copy className="w-4 h-4 shrink-0" />
+              <span>{copiedNotice ? 'تم النسخ' : 'نسخ الملخص'}</span>
             </button>
           </div>
         </div>
@@ -598,10 +598,10 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
 
       {/* Simple Payment Proof Submission Modal */}
       {showPayModal && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
             onSubmit={handleSubmitProof}
-            className="bg-white border border-slate-200 rounded-2xl max-w-md w-full p-6 space-y-4"
+            className="bg-white border border-slate-200 rounded-2xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
             <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3">
               <div>

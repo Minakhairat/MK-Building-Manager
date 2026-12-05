@@ -9,22 +9,37 @@ import type {
   DemoRole,
   ExpenseIncomeEntry,
   FinancialAccountId,
+  InventoryItem,
   Invitation,
   MaintenanceTicket,
+  MeetingAgendaItem,
   Person,
   ScreenId,
+  Supplier,
   Unit,
 } from './types';
 import {
   addUnitToBuilding,
+  appendOversightRecord,
   applyAssessmentRun,
   approvePaymentSubmission,
   approvePendingExpense,
+  createOversightRecord,
   deleteBudgetLine,
   postIncomeExpenseEntry,
+  presidentDeleteCharge,
+  presidentDeleteIncomeExpense,
+  presidentDeletePaymentSubmission,
+  presidentDeletePerson,
+  presidentDeleteReceipt,
+  presidentDeleteUnit,
+  presidentEditCharge,
+  presidentEditIncomeExpense,
+  presidentUpdateAccount,
   rejectPendingExpense,
   reverseIncomeExpenseEntry,
   reverseReceipt,
+  reviewOversightChange,
   saveCustomAllocationDraft,
   updateAutoApplyAdvanceCredits,
   updateBankOverdraftPolicy,
@@ -91,9 +106,13 @@ import {
   persistSparkBuildingChanges,
   sparkCreateInvite,
   sparkCreateTicket,
+  sparkDeleteInvite,
+  sparkDeleteSubmission,
+  sparkDeleteTicket,
   sparkSubmitPaymentProof,
   sparkUpdateMember,
   sparkUpdateSubmissionStatus,
+  sparkUpdateTicket,
   sparkUpdateTicketStatus,
   subscribeSparkWorkspace,
   type LedgerSectionId,
@@ -362,6 +381,8 @@ export const App: React.FC = () => {
     }
   };
 
+  const actorName = hubUser?.displayName || activeRole;
+
   const handleAddBuildingDemo = (payload: {
     name: string;
     city: string;
@@ -371,7 +392,6 @@ export const App: React.FC = () => {
     totalFloors: number;
   }) => {
     const today = getTodayIsoDate();
-    const period = today.slice(0, 7);
     const year = today.slice(0, 4);
     const newId = `bldg-demo-${Date.now()}`;
     const ownerId = `p-demo-${Date.now()}`;
@@ -384,7 +404,7 @@ export const App: React.FC = () => {
       address: payload.address,
       associationName: payload.associationName,
       totalFloors: payload.totalFloors,
-      builtYear: 2024,
+      builtYear: Number(year) || 2026,
       currency: 'EGP',
       defaultAllocationMethod: 'equal',
       receiptPrefix: `B${buildings.length + 1}`,
@@ -393,7 +413,7 @@ export const App: React.FC = () => {
       overdraftPolicy: { cash: 'block', bank: 'block', reserve: 'block' },
       expenseApprovalPolicy: { enabled: true, dualControlThresholdMinor: 500000 },
       autoApplyAdvanceCredits: true,
-      openingBalances: { cash: 5000, bank: 25000, reserve: 10000 },
+      openingBalances: { cash: 0, bank: 0, reserve: 0 },
       accountMeta: {
         cash: {
           label: 'الصندوق النقدي',
@@ -403,22 +423,22 @@ export const App: React.FC = () => {
         bank: {
           label: 'الحساب البنكي الجاري',
           subtitle: 'حساب التحصيل الرسمي',
-          institution: 'حساب بنكي تجريبي',
+          institution: 'حساب بنكي',
         },
         reserve: {
           label: 'حساب الاحتياطي الرأسمالي',
           subtitle: 'صندوق الطوارئ والعمرات',
-          institution: 'وديعة تجريبية',
+          institution: 'حساب الاحتياطي',
         },
       },
       people: [
         {
           id: ownerId,
-          name: 'م. أحمد سليمان (تجريبي)',
+          name: 'مؤسس العمارة (تجريبي)',
           role: 'مالك ومقيم',
-          phone: '0100-111-2233',
-          email: 'ahmed.demo@mk-teck.local',
-          nationalIdMasked: '2850101•••••11',
+          phone: '0100-000-0000',
+          email: 'owner.demo@mk-teck.local',
+          nationalIdMasked: '••••••••••••••',
         },
       ],
       units: [
@@ -431,23 +451,10 @@ export const App: React.FC = () => {
           ownershipSharePct: 100,
           ownerId,
           status: 'مشغولة بالمالك',
-          monthlyBaseDuesEgp: 1200,
+          monthlyBaseDuesEgp: 0,
         },
       ],
-      charges: [
-        {
-          id: `ch-${Date.now()}`,
-          unitId,
-          period,
-          title: 'اشتراك صيانة شهري',
-          category: 'اشتراك شهري',
-          method: 'equal',
-          amountEgp: 1200,
-          amountMinor: 120000,
-          dueDate: today,
-          createdAt: today,
-        },
-      ],
+      charges: [],
       assessmentRuns: [],
       assessmentDrafts: [],
       paymentSubmissions: [],
@@ -456,6 +463,7 @@ export const App: React.FC = () => {
       incomeExpenses: [],
       budgetLines: [],
       auditLog: [],
+      oversightLog: [],
       tickets: [],
       suppliers: [],
       inventory: [],
@@ -464,7 +472,7 @@ export const App: React.FC = () => {
       memberships: [
         {
           id: `mem-${Date.now()}`,
-          name: 'م. أحمد سليمان (تجريبي)',
+          name: 'مؤسس العمارة (تجريبي)',
           role: 'رئيس اتحاد الملاك',
           unitSummary: '101',
           status: 'نشط',
@@ -487,6 +495,37 @@ export const App: React.FC = () => {
     setActiveScreen('unit-statement');
   };
 
+  const handleUpdateBuildingInfo = (patch: Partial<BuildingData>, reason?: string) => {
+    const cleanReason = (reason ?? '').trim();
+    const prevSnapshot = {
+      name: activeBuilding.name,
+      associationName: activeBuilding.associationName,
+      city: activeBuilding.city,
+      district: activeBuilding.district,
+      address: activeBuilding.address,
+      totalFloors: activeBuilding.totalFloors,
+      builtYear: activeBuilding.builtYear,
+    };
+    let next: BuildingData = { ...activeBuilding, ...patch };
+    const sections: LedgerSectionId[] = [];
+    if (activeRole === 'رئيس اتحاد الملاك' && cleanReason.length >= 3) {
+      const record = createOversightRecord({
+        actorName,
+        actionType: 'edit',
+        entityType: 'building',
+        entityId: activeBuilding.id,
+        entityLabel: activeBuilding.name,
+        reason: cleanReason,
+        summary: `تعديل البيانات الأساسية للعقار "${patch.name ?? activeBuilding.name}"`,
+        beforeSnapshot: prevSnapshot,
+        afterSnapshot: { ...prevSnapshot, ...patch },
+      });
+      next = appendOversightRecord(next, record);
+      sections.push('governance', 'expenses');
+    }
+    replaceActiveBuilding(next, sections, true);
+  };
+
   const handleAddUnit = (unit: Omit<Unit, 'id'>): ActionOutcome => {
     const res = addUnitToBuilding(activeBuilding, unit);
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
@@ -494,10 +533,51 @@ export const App: React.FC = () => {
     return { ok: true };
   };
 
-  const handleUpdateUnit = (unit: Unit): ActionOutcome => {
+  const handleUpdateUnit = (unit: Unit, reason?: string): ActionOutcome => {
+    const prevUnit = activeBuilding.units.find((u) => u.id === unit.id);
     const res = updateUnitInBuilding(activeBuilding, unit);
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building, ['units']);
+    let nextBuilding = res.building;
+    const sections: LedgerSectionId[] = ['units'];
+    const cleanReason = (reason ?? '').trim();
+    if (activeRole === 'رئيس اتحاد الملاك' && prevUnit) {
+      if (cleanReason.length < 3) {
+        return {
+          ok: false,
+          code: 'REASON_REQUIRED',
+          error: 'يرجى كتابة سبب التعديل (3 أحرف على الأقل) لتوثيقه تحت رقابة المجلس.',
+        };
+      }
+      const record = createOversightRecord({
+        actorName,
+        actionType: 'edit',
+        entityType: 'unit',
+        entityId: unit.id,
+        entityLabel: `وحدة ${unit.code}`,
+        reason: cleanReason,
+        summary: `تعديل بيانات الوحدة ${prevUnit.code} -> ${unit.code} (${unit.floor})`,
+        beforeSnapshot: prevUnit,
+        afterSnapshot: res.data,
+      });
+      nextBuilding = appendOversightRecord(nextBuilding, record);
+      sections.push('governance', 'expenses');
+    }
+    replaceActiveBuilding(nextBuilding, sections);
+    return { ok: true };
+  };
+
+  const handleDeleteUnit = (unitId: string, reason: string): ActionOutcome => {
+    const res = presidentDeleteUnit(activeBuilding, {
+      unitId,
+      actorRole: activeRole,
+      actorName,
+      reason,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building, ['units', 'charges', 'payments', 'governance', 'expenses']);
+    if (selectedUnitId === unitId) {
+      setSelectedUnitId(res.building.units[0]?.id ?? '');
+    }
     return { ok: true };
   };
 
@@ -511,14 +591,178 @@ export const App: React.FC = () => {
     );
   };
 
-  const handleUpdatePerson = (person: Person) => {
-    updateActiveBuilding(
-      (b) => ({
-        ...b,
-        people: b.people.map((p) => (p.id === person.id ? person : p)),
-      }),
-      ['people']
-    );
+  const handleUpdatePerson = (person: Person, reason?: string): ActionOutcome => {
+    const prevPerson = activeBuilding.people.find((p) => p.id === person.id);
+    if (!prevPerson) {
+      return { ok: false, code: 'PERSON_NOT_FOUND', error: 'السجل غير موجود.' };
+    }
+    let nextBuilding: BuildingData = {
+      ...activeBuilding,
+      people: activeBuilding.people.map((p) => (p.id === person.id ? person : p)),
+    };
+    const sections: LedgerSectionId[] = ['people'];
+    const cleanReason = (reason ?? '').trim();
+    if (activeRole === 'رئيس اتحاد الملاك') {
+      if (cleanReason.length < 3) {
+        return {
+          ok: false,
+          code: 'REASON_REQUIRED',
+          error: 'يرجى كتابة سبب التعديل (3 أحرف على الأقل) لتوثيقه تحت رقابة المجلس.',
+        };
+      }
+      const record = createOversightRecord({
+        actorName,
+        actionType: 'edit',
+        entityType: 'person',
+        entityId: person.id,
+        entityLabel: person.name,
+        reason: cleanReason,
+        summary: `تعديل بيانات السجل "${prevPerson.name}" (${person.role})`,
+        beforeSnapshot: prevPerson,
+        afterSnapshot: person,
+      });
+      nextBuilding = appendOversightRecord(nextBuilding, record);
+      sections.push('governance', 'expenses');
+    }
+    replaceActiveBuilding(nextBuilding, sections);
+    return { ok: true };
+  };
+
+  const handleDeletePerson = (personId: string, reason: string): ActionOutcome => {
+    const res = presidentDeletePerson(activeBuilding, {
+      personId,
+      actorRole: activeRole,
+      actorName,
+      reason,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building, ['people', 'units', 'governance', 'expenses']);
+    if (selectedOwnerId === personId) {
+      setSelectedOwnerId(res.building.people[0]?.id ?? '');
+    }
+    return { ok: true };
+  };
+
+  const handleUpdateAccount = (params: {
+    accountId: FinancialAccountId;
+    openingBalance: number;
+    label: string;
+    institution: string;
+    subtitle: string;
+    reason: string;
+  }): ActionOutcome => {
+    const res = presidentUpdateAccount(activeBuilding, {
+      accountId: params.accountId,
+      openingBalanceInput: params.openingBalance,
+      label: params.label,
+      institution: params.institution,
+      subtitle: params.subtitle,
+      actorRole: activeRole,
+      actorName,
+      reason: params.reason,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building, ['governance', 'expenses'], true);
+    return { ok: true };
+  };
+
+  const handlePresidentEditCharge = (params: {
+    chargeId: string;
+    title: string;
+    category: ChargeItem['category'];
+    period: string;
+    amountInput: number | string;
+    dueDate: string;
+    reason: string;
+  }): ActionOutcome => {
+    const res = presidentEditCharge(activeBuilding, {
+      ...params,
+      actorRole: activeRole,
+      actorName,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building, ['charges', 'governance', 'expenses']);
+    return { ok: true };
+  };
+
+  const handlePresidentDeleteCharge = (chargeId: string, reason: string): ActionOutcome => {
+    const res = presidentDeleteCharge(activeBuilding, {
+      chargeId,
+      actorRole: activeRole,
+      actorName,
+      reason,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building, ['charges', 'payments', 'governance', 'expenses']);
+    return { ok: true };
+  };
+
+  const handlePresidentEditIncomeExpense = (payload: {
+    entryId: string;
+    category: string;
+    description: string;
+    amountInput: number | string;
+    date: string;
+    accountId: FinancialAccountId;
+    supplierName?: string;
+    reason: string;
+  }): ActionOutcome => {
+    const res = presidentEditIncomeExpense(activeBuilding, {
+      ...payload,
+      actorRole: activeRole,
+      actorName,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building, ['expenses', 'governance']);
+    return { ok: true };
+  };
+
+  const handlePresidentDeleteIncomeExpense = (
+    entryId: string,
+    reason: string
+  ): ActionOutcome => {
+    const res = presidentDeleteIncomeExpense(activeBuilding, {
+      entryId,
+      actorRole: activeRole,
+      actorName,
+      reason,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building, ['expenses', 'governance']);
+    return { ok: true };
+  };
+
+  const handlePresidentDeleteSubmission = (
+    submissionId: string,
+    reason: string
+  ): ActionOutcome => {
+    const res = presidentDeletePaymentSubmission(activeBuilding, {
+      submissionId,
+      actorRole: activeRole,
+      actorName,
+      reason,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building, ['governance', 'expenses']);
+    if (isSparkLive && liveBuilding) {
+      void sparkDeleteSubmission(liveBuilding.id, submissionId);
+    }
+    return { ok: true };
+  };
+
+  const handlePresidentDeleteReceipt = (
+    receiptId: string,
+    reason: string
+  ): ActionOutcome => {
+    const res = presidentDeleteReceipt(activeBuilding, {
+      receiptId,
+      actorRole: activeRole,
+      actorName,
+      reason,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building, ['payments', 'governance', 'expenses']);
+    return { ok: true };
   };
 
   const handleCreateAssessmentRun = (payload: {
@@ -918,6 +1162,85 @@ export const App: React.FC = () => {
     }));
   };
 
+  const handleEditTicket = (ticket: MaintenanceTicket, reason: string): ActionOutcome => {
+    if (activeRole !== 'رئيس اتحاد الملاك') {
+      return { ok: false, error: 'التعديل المباشر متاح لرئيس اتحاد الملاك فقط.' };
+    }
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      return { ok: false, error: 'يرجى كتابة سبب التعديل (3 أحرف على الأقل).' };
+    }
+    const prev = activeBuilding.tickets.find((t) => t.id === ticket.id);
+    if (!prev) {
+      return { ok: false, error: 'البلاغ غير موجود.' };
+    }
+    const record = createOversightRecord({
+      actorName,
+      actionType: 'edit',
+      entityType: 'ticket',
+      entityId: ticket.id,
+      entityLabel: `${ticket.ticketCode} — ${prev.title}`,
+      reason: cleanReason,
+      summary: `تعديل بلاغ الصيانة ${ticket.ticketCode}: ${ticket.title}`,
+      beforeSnapshot: prev,
+      afterSnapshot: ticket,
+    });
+    const nextBuilding = appendOversightRecord(
+      {
+        ...activeBuilding,
+        tickets: activeBuilding.tickets.map((t) => (t.id === ticket.id ? ticket : t)),
+      },
+      record
+    );
+    replaceActiveBuilding(nextBuilding, ['governance', 'expenses']);
+    if (isSparkLive && liveBuilding) {
+      void sparkUpdateTicket(liveBuilding.id, ticket.id, {
+        title: ticket.title,
+        area: ticket.area,
+        priority: ticket.priority,
+        status: ticket.status,
+        estimatedCostEgp: ticket.estimatedCostEgp,
+      });
+    }
+    return { ok: true };
+  };
+
+  const handleDeleteTicket = (ticketId: string, reason: string): ActionOutcome => {
+    if (activeRole !== 'رئيس اتحاد الملاك') {
+      return { ok: false, error: 'الحذف متاح لرئيس اتحاد الملاك فقط.' };
+    }
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      return { ok: false, error: 'يرجى كتابة سبب الحذف (3 أحرف على الأقل).' };
+    }
+    const prev = activeBuilding.tickets.find((t) => t.id === ticketId);
+    if (!prev) {
+      return { ok: false, error: 'البلاغ غير موجود.' };
+    }
+    const record = createOversightRecord({
+      actorName,
+      actionType: 'delete',
+      entityType: 'ticket',
+      entityId: prev.id,
+      entityLabel: `${prev.ticketCode} — ${prev.title}`,
+      reason: cleanReason,
+      summary: `حذف بلاغ الصيانة ${prev.ticketCode} (${prev.title})`,
+      beforeSnapshot: prev,
+    });
+    const nextBuilding = appendOversightRecord(
+      {
+        ...activeBuilding,
+        tickets: activeBuilding.tickets.filter((t) => t.id !== ticketId),
+      },
+      record
+    );
+    replaceActiveBuilding(nextBuilding, ['governance', 'expenses']);
+    if (isSparkLive && liveBuilding) {
+      void sparkDeleteTicket(liveBuilding.id, ticketId);
+    }
+    return { ok: true };
+  };
+
   const handleAdjustInventory = (itemId: string, delta: number) => {
     updateActiveBuilding(
       (b) => ({
@@ -930,6 +1253,166 @@ export const App: React.FC = () => {
       }),
       ['operations']
     );
+  };
+
+  const handleUpsertSupplier = (
+    supplier: Omit<Supplier, 'id'> & { id?: string },
+    reason?: string
+  ): ActionOutcome => {
+    if (supplier.id) {
+      const prev = activeBuilding.suppliers.find((s) => s.id === supplier.id);
+      if (!prev) return { ok: false, error: 'المورد غير موجود.' };
+      const updated: Supplier = { ...prev, ...supplier, id: prev.id };
+      let nextBuilding: BuildingData = {
+        ...activeBuilding,
+        suppliers: activeBuilding.suppliers.map((s) => (s.id === prev.id ? updated : s)),
+      };
+      const sections: LedgerSectionId[] = ['operations'];
+      if (activeRole === 'رئيس اتحاد الملاك') {
+        const cleanReason = (reason ?? '').trim();
+        if (cleanReason.length < 3) {
+          return { ok: false, error: 'يرجى كتابة سبب التعديل (3 أحرف على الأقل).' };
+        }
+        const record = createOversightRecord({
+          actorName,
+          actionType: 'edit',
+          entityType: 'supplier',
+          entityId: prev.id,
+          entityLabel: prev.name,
+          reason: cleanReason,
+          summary: `تعديل بيانات المورد "${updated.name}" (${updated.service})`,
+          beforeSnapshot: prev,
+          afterSnapshot: updated,
+        });
+        nextBuilding = appendOversightRecord(nextBuilding, record);
+        sections.push('governance', 'expenses');
+      }
+      replaceActiveBuilding(nextBuilding, sections);
+      return { ok: true };
+    }
+    const created: Supplier = {
+      ...supplier,
+      id: `sup-${Date.now()}`,
+    };
+    updateActiveBuilding(
+      (b) => ({
+        ...b,
+        suppliers: [...b.suppliers, created],
+      }),
+      ['operations']
+    );
+    return { ok: true };
+  };
+
+  const handleDeleteSupplier = (supplierId: string, reason: string): ActionOutcome => {
+    if (activeRole !== 'رئيس اتحاد الملاك') {
+      return { ok: false, error: 'الحذف متاح لرئيس اتحاد الملاك فقط.' };
+    }
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      return { ok: false, error: 'يرجى كتابة سبب الحذف (3 أحرف على الأقل).' };
+    }
+    const prev = activeBuilding.suppliers.find((s) => s.id === supplierId);
+    if (!prev) return { ok: false, error: 'المورد غير موجود.' };
+    const record = createOversightRecord({
+      actorName,
+      actionType: 'delete',
+      entityType: 'supplier',
+      entityId: prev.id,
+      entityLabel: prev.name,
+      reason: cleanReason,
+      summary: `حذف المورد "${prev.name}" (${prev.service})`,
+      beforeSnapshot: prev,
+    });
+    const nextBuilding = appendOversightRecord(
+      {
+        ...activeBuilding,
+        suppliers: activeBuilding.suppliers.filter((s) => s.id !== supplierId),
+      },
+      record
+    );
+    replaceActiveBuilding(nextBuilding, ['operations', 'governance', 'expenses']);
+    return { ok: true };
+  };
+
+  const handleUpsertInventory = (
+    item: Omit<InventoryItem, 'id'> & { id?: string },
+    reason?: string
+  ): ActionOutcome => {
+    if (item.id) {
+      const prev = activeBuilding.inventory.find((i) => i.id === item.id);
+      if (!prev) return { ok: false, error: 'الصنف غير موجود.' };
+      const updated: InventoryItem = { ...prev, ...item, id: prev.id };
+      let nextBuilding: BuildingData = {
+        ...activeBuilding,
+        inventory: activeBuilding.inventory.map((i) => (i.id === prev.id ? updated : i)),
+      };
+      const sections: LedgerSectionId[] = ['operations'];
+      if (activeRole === 'رئيس اتحاد الملاك') {
+        const cleanReason = (reason ?? '').trim();
+        if (cleanReason.length < 3) {
+          return { ok: false, error: 'يرجى كتابة سبب التعديل (3 أحرف على الأقل).' };
+        }
+        const record = createOversightRecord({
+          actorName,
+          actionType: 'edit',
+          entityType: 'inventory',
+          entityId: prev.id,
+          entityLabel: prev.name,
+          reason: cleanReason,
+          summary: `تعديل صنف المخزون "${updated.name}" (الكمية: ${updated.quantity})`,
+          beforeSnapshot: prev,
+          afterSnapshot: updated,
+        });
+        nextBuilding = appendOversightRecord(nextBuilding, record);
+        sections.push('governance', 'expenses');
+      }
+      replaceActiveBuilding(nextBuilding, sections);
+      return { ok: true };
+    }
+    const created: InventoryItem = {
+      ...item,
+      id: `inv-${Date.now()}`,
+    };
+    updateActiveBuilding(
+      (b) => ({
+        ...b,
+        inventory: [...b.inventory, created],
+      }),
+      ['operations']
+    );
+    return { ok: true };
+  };
+
+  const handleDeleteInventory = (itemId: string, reason: string): ActionOutcome => {
+    if (activeRole !== 'رئيس اتحاد الملاك') {
+      return { ok: false, error: 'الحذف متاح لرئيس اتحاد الملاك فقط.' };
+    }
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      return { ok: false, error: 'يرجى كتابة سبب الحذف (3 أحرف على الأقل).' };
+    }
+    const prev = activeBuilding.inventory.find((i) => i.id === itemId);
+    if (!prev) return { ok: false, error: 'الصنف غير موجود.' };
+    const record = createOversightRecord({
+      actorName,
+      actionType: 'delete',
+      entityType: 'inventory',
+      entityId: prev.id,
+      entityLabel: prev.name,
+      reason: cleanReason,
+      summary: `حذف صنف المخزون "${prev.name}"`,
+      beforeSnapshot: prev,
+    });
+    const nextBuilding = appendOversightRecord(
+      {
+        ...activeBuilding,
+        inventory: activeBuilding.inventory.filter((i) => i.id !== itemId),
+      },
+      record
+    );
+    replaceActiveBuilding(nextBuilding, ['operations', 'governance', 'expenses']);
+    return { ok: true };
   };
 
   const handleCastVote = (
@@ -961,6 +1444,102 @@ export const App: React.FC = () => {
       }),
       ['governance']
     );
+  };
+
+  const handleUpsertMeeting = (
+    meeting: Omit<MeetingAgendaItem, 'id' | 'votesYes' | 'votesNo' | 'votesAbstain'> & {
+      id?: string;
+    },
+    reason?: string
+  ): ActionOutcome => {
+    if (meeting.id) {
+      const prev = activeBuilding.meetings.find((m) => m.id === meeting.id);
+      if (!prev) return { ok: false, error: 'البند غير موجود.' };
+      const updated: MeetingAgendaItem = {
+        ...prev,
+        meetingTitle: meeting.meetingTitle,
+        meetingDate: meeting.meetingDate,
+        motionTitle: meeting.motionTitle,
+        description: meeting.description,
+        status: meeting.status,
+      };
+      let nextBuilding: BuildingData = {
+        ...activeBuilding,
+        meetings: activeBuilding.meetings.map((m) => (m.id === prev.id ? updated : m)),
+      };
+      const sections: LedgerSectionId[] = ['governance'];
+      if (activeRole === 'رئيس اتحاد الملاك') {
+        const cleanReason = (reason ?? '').trim();
+        if (cleanReason.length < 3) {
+          return { ok: false, error: 'يرجى كتابة سبب التعديل (3 أحرف على الأقل).' };
+        }
+        const record = createOversightRecord({
+          actorName,
+          actionType: 'edit',
+          entityType: 'meeting',
+          entityId: prev.id,
+          entityLabel: prev.motionTitle,
+          reason: cleanReason,
+          summary: `تعديل بند تصويت "${updated.motionTitle}"`,
+          beforeSnapshot: prev,
+          afterSnapshot: updated,
+        });
+        nextBuilding = appendOversightRecord(nextBuilding, record);
+        sections.push('expenses');
+      }
+      replaceActiveBuilding(nextBuilding, sections);
+      return { ok: true };
+    }
+    const created: MeetingAgendaItem = {
+      id: `mt-${Date.now()}`,
+      meetingTitle: meeting.meetingTitle,
+      meetingDate: meeting.meetingDate,
+      motionTitle: meeting.motionTitle,
+      description: meeting.description,
+      status: meeting.status,
+      votesYes: 0,
+      votesNo: 0,
+      votesAbstain: 0,
+    };
+    updateActiveBuilding(
+      (b) => ({
+        ...b,
+        meetings: [created, ...b.meetings],
+      }),
+      ['governance']
+    );
+    return { ok: true };
+  };
+
+  const handleDeleteMeeting = (meetingId: string, reason: string): ActionOutcome => {
+    if (activeRole !== 'رئيس اتحاد الملاك') {
+      return { ok: false, error: 'الحذف متاح لرئيس اتحاد الملاك فقط.' };
+    }
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      return { ok: false, error: 'يرجى كتابة سبب الحذف (3 أحرف على الأقل).' };
+    }
+    const prev = activeBuilding.meetings.find((m) => m.id === meetingId);
+    if (!prev) return { ok: false, error: 'البند غير موجود.' };
+    const record = createOversightRecord({
+      actorName,
+      actionType: 'delete',
+      entityType: 'meeting',
+      entityId: prev.id,
+      entityLabel: prev.motionTitle,
+      reason: cleanReason,
+      summary: `حذف بند تصويت "${prev.motionTitle}"`,
+      beforeSnapshot: prev,
+    });
+    const nextBuilding = appendOversightRecord(
+      {
+        ...activeBuilding,
+        meetings: activeBuilding.meetings.filter((m) => m.id !== meetingId),
+      },
+      record
+    );
+    replaceActiveBuilding(nextBuilding, ['governance', 'expenses']);
+    return { ok: true };
   };
 
   const handleAddInvitation = (
@@ -1006,6 +1585,88 @@ export const App: React.FC = () => {
         ...b.invitations,
       ],
     }));
+  };
+
+  const handleDeleteInvitation = (invitationId: string, reason: string): ActionOutcome => {
+    if (activeRole !== 'رئيس اتحاد الملاك') {
+      return { ok: false, error: 'الحذف متاح لرئيس اتحاد الملاك فقط.' };
+    }
+    const cleanReason = reason.trim();
+    if (cleanReason.length < 3) {
+      return { ok: false, error: 'يرجى كتابة سبب الحذف (3 أحرف على الأقل).' };
+    }
+    const prev = activeBuilding.invitations.find((i) => i.id === invitationId);
+    if (!prev) return { ok: false, error: 'الدعوة غير موجودة.' };
+    const record = createOversightRecord({
+      actorName,
+      actionType: 'delete',
+      entityType: 'invitation',
+      entityId: prev.id,
+      entityLabel: `دعوة ${prev.code}`,
+      reason: cleanReason,
+      summary: `حذف دعوة الانضمام ${prev.code} (${prev.inviteeName || prev.unitCode})`,
+      beforeSnapshot: prev,
+    });
+    const nextBuilding = appendOversightRecord(
+      {
+        ...activeBuilding,
+        invitations: activeBuilding.invitations.filter((i) => i.id !== invitationId),
+      },
+      record
+    );
+    replaceActiveBuilding(nextBuilding, ['governance', 'expenses']);
+    if (isSparkLive && liveBuilding) {
+      void sparkDeleteInvite(liveBuilding.id, prev.code);
+    }
+    return { ok: true };
+  };
+
+  const handleReviewOversight = (params: {
+    recordId: string;
+    decision: 'approved' | 'objected';
+    note?: string;
+    rollback?: boolean;
+  }): ActionOutcome => {
+    const prevRecord = (activeBuilding.oversightLog ?? []).find((r) => r.id === params.recordId);
+    const res = reviewOversightChange(activeBuilding, {
+      ...params,
+      reviewerRole: activeRole,
+      reviewerName: actorName,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    const sections = Array.from(
+      new Set<LedgerSectionId>([
+        ...(res.data.affectedSections as LedgerSectionId[]),
+        'governance',
+        'expenses',
+      ])
+    );
+    replaceActiveBuilding(res.building, sections, Boolean(res.data.restoredRoot));
+    if (params.rollback && isSparkLive && liveBuilding && prevRecord?.beforeSnapshot) {
+      if (prevRecord.entityType === 'ticket') {
+        const snapTicket = prevRecord.beforeSnapshot as MaintenanceTicket;
+        if (prevRecord.actionType === 'edit') {
+          void sparkUpdateTicket(liveBuilding.id, snapTicket.id, {
+            title: snapTicket.title,
+            area: snapTicket.area,
+            priority: snapTicket.priority,
+            status: snapTicket.status,
+            estimatedCostEgp: snapTicket.estimatedCostEgp,
+          });
+        } else if (prevRecord.actionType === 'delete') {
+          void sparkCreateTicket({
+            buildingId: liveBuilding.id,
+            ticketCode: snapTicket.ticketCode,
+            title: snapTicket.title,
+            area: snapTicket.area,
+            priority: snapTicket.priority,
+            reportedBy: snapTicket.reportedBy,
+            estimatedCostEgp: snapTicket.estimatedCostEgp,
+          });
+        }
+      }
+    }
+    return { ok: true };
   };
 
   const handleChangeDefaultMethod = (method: AllocationMethod) => {
@@ -1176,6 +1837,9 @@ export const App: React.FC = () => {
         <BuildingSwitcherScreen
           buildings={buildings}
           activeBuildingId={activeBuilding.id}
+          isLiveMode={isLiveMode}
+          hubBuildings={hubBuildings}
+          onOpenLiveBuilding={(link) => void handleOpenLiveBuilding(link)}
           onSwitchBuilding={handleSwitchBuilding}
           onNavigate={setActiveScreen}
           onAddBuildingDemo={handleAddBuildingDemo}
@@ -1194,17 +1858,20 @@ export const App: React.FC = () => {
       {activeScreen === 'buildings' && (
         <BuildingInfoScreen
           building={activeBuilding}
-          onUpdateBuildingInfo={(patch) =>
-            updateActiveBuilding((b) => ({ ...b, ...patch }), [], true)
-          }
+          activeRole={activeRole}
+          isLiveMode={isLiveMode}
+          onUpdateBuildingInfo={handleUpdateBuildingInfo}
         />
       )}
 
       {activeScreen === 'units' && (
         <UnitsScreen
           building={activeBuilding}
+          activeRole={activeRole}
+          isLiveMode={isLiveMode}
           onAddUnit={handleAddUnit}
           onUpdateUnit={handleUpdateUnit}
+          onDeleteUnit={handleDeleteUnit}
           onOpenUnitStatement={handleOpenUnitStatement}
           onOpenOwnerStatement={handleOpenOwnerStatement}
         />
@@ -1213,15 +1880,22 @@ export const App: React.FC = () => {
       {activeScreen === 'owners' && (
         <OwnersScreen
           building={activeBuilding}
+          activeRole={activeRole}
+          isLiveMode={isLiveMode}
           onAddPerson={handleAddPerson}
           onUpdatePerson={handleUpdatePerson}
+          onDeletePerson={handleDeletePerson}
           onOpenOwnerStatement={handleOpenOwnerStatement}
           onOpenUnitStatement={handleOpenUnitStatement}
         />
       )}
 
       {activeScreen === 'accounts' && (
-        <FinancialAccountsScreen building={activeBuilding} />
+        <FinancialAccountsScreen
+          building={activeBuilding}
+          activeRole={activeRole}
+          onUpdateAccount={handleUpdateAccount}
+        />
       )}
 
       {activeScreen === 'owner-statement' && (
@@ -1245,8 +1919,12 @@ export const App: React.FC = () => {
       {activeScreen === 'assessments' && (
         <AssessmentsScreen
           building={activeBuilding}
+          activeRole={activeRole}
+          isLiveMode={isLiveMode}
           onCreateAssessmentRun={handleCreateAssessmentRun}
           onSaveCustomDraft={handleSaveCustomDraft}
+          onPresidentEditCharge={handlePresidentEditCharge}
+          onPresidentDeleteCharge={handlePresidentDeleteCharge}
         />
       )}
 
@@ -1254,8 +1932,11 @@ export const App: React.FC = () => {
         <IncomeExpensesScreen
           building={activeBuilding}
           activeRole={activeRole}
+          isLiveMode={isLiveMode}
           onAddEntry={handleAddIncomeExpense}
           onReverseEntry={handleReverseIncomeExpense}
+          onPresidentEditEntry={handlePresidentEditIncomeExpense}
+          onPresidentDeleteEntry={handlePresidentDeleteIncomeExpense}
           onApprovePendingExpense={handleApprovePendingExpense}
           onRejectPendingExpense={handleRejectPendingExpense}
           onUpsertBudgetLine={handleUpsertBudgetLine}
@@ -1266,54 +1947,76 @@ export const App: React.FC = () => {
       {activeScreen === 'payments' && (
         <PaymentsScreen
           building={activeBuilding}
+          activeRole={activeRole}
+          isLiveMode={isLiveMode}
           onApproveSubmissionDemo={handleApproveSubmissionDemo}
           onRejectSubmissionDemo={handleRejectSubmissionDemo}
           onReverseReceipt={handleReverseReceipt}
+          onPresidentDeleteSubmission={handlePresidentDeleteSubmission}
+          onPresidentDeleteReceipt={handlePresidentDeleteReceipt}
         />
       )}
 
       {activeScreen === 'maintenance' && (
         <MaintenanceScreen
           building={activeBuilding}
+          activeRole={activeRole}
+          isLiveMode={isLiveMode}
           onAddTicket={handleAddTicket}
           onCycleTicketStatus={handleCycleTicketStatus}
+          onEditTicket={handleEditTicket}
+          onDeleteTicket={handleDeleteTicket}
         />
       )}
 
       {activeScreen === 'suppliers' && (
         <SuppliersInventoryScreen
           building={activeBuilding}
+          activeRole={activeRole}
           onAdjustInventory={handleAdjustInventory}
+          onUpsertSupplier={handleUpsertSupplier}
+          onDeleteSupplier={handleDeleteSupplier}
+          onUpsertInventory={handleUpsertInventory}
+          onDeleteInventory={handleDeleteInventory}
         />
       )}
 
       {activeScreen === 'meetings' && (
         <MeetingsVotingScreen
           building={activeBuilding}
+          activeRole={activeRole}
           onCastVote={handleCastVote}
+          onUpsertMeeting={handleUpsertMeeting}
+          onDeleteMeeting={handleDeleteMeeting}
         />
       )}
 
       {activeScreen === 'invitations' && (
         <InvitationsQrScreen
           building={activeBuilding}
+          activeRole={activeRole}
+          isLiveMode={isLiveMode}
           onAddInvitation={handleAddInvitation}
+          onDeleteInvitation={handleDeleteInvitation}
         />
       )}
 
       {activeScreen === 'reports' && (
-        <ReportsCenterScreen building={activeBuilding} />
+        <ReportsCenterScreen building={activeBuilding} isLiveMode={isLiveMode} />
       )}
 
       {activeScreen === 'settings' && (
         <SettingsMembershipScreen
           building={activeBuilding}
+          activeRole={activeRole}
+          isLiveMode={isLiveMode}
           onChangeDefaultMethod={handleChangeDefaultMethod}
           onChangeBankOverdraftPolicy={handleChangeBankOverdraftPolicy}
           onUpdateExpenseApprovalPolicy={handleUpdateExpenseApprovalPolicy}
           onChangeAutoApplyAdvanceCredits={handleChangeAutoApplyAdvanceCredits}
           onToggleMemberStatus={handleToggleMemberStatus}
           onChangeMemberRole={handleChangeMemberRole}
+          onReviewOversight={handleReviewOversight}
         />
       )}
     </Layout>

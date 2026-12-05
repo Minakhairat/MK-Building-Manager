@@ -10,8 +10,17 @@ import type {
   ExpenseApprovalPolicyConfig,
   ExpenseIncomeEntry,
   FinancialAccountId,
+  InventoryItem,
+  Invitation,
+  MaintenanceTicket,
+  MeetingAgendaItem,
+  OversightChangeRecord,
+  OversightEntityType,
   PaymentAllocationRecord,
+  PaymentSubmission,
+  Person,
   Receipt,
+  Supplier,
   Unit,
 } from '../types';
 import {
@@ -1523,7 +1532,7 @@ export function addUnitToBuilding(
   }
 
   const parsedDues = parseEgpToMinor(input.monthlyBaseDuesEgp, {
-    allowZero: false,
+    allowZero: true,
   });
   if (!parsedDues.ok) {
     return {
@@ -1598,7 +1607,7 @@ export function updateUnitInBuilding(
   }
 
   const parsedDues = parseEgpToMinor(input.monthlyBaseDuesEgp, {
-    allowZero: false,
+    allowZero: true,
   });
   if (!parsedDues.ok) {
     return {
@@ -1645,5 +1654,915 @@ export function updateBankOverdraftPolicy(
       bank: policy,
     },
     auditLog: [auditEvent, ...building.auditLog],
+  };
+}
+
+// =========================================================================
+// PRESIDENT EDIT / DELETE WITH TREASURER & BOARD MEMBER OVERSIGHT
+// =========================================================================
+
+function assertPresidentAndReason(
+  actorRole: string,
+  reason: string
+): { ok: true; cleanReason: string } | { ok: false; code: string; error: string } {
+  if (actorRole !== 'رئيس اتحاد الملاك') {
+    return {
+      ok: false,
+      code: 'PRESIDENT_ONLY',
+      error: 'هذا الإجراء متاح فقط لرئيس اتحاد الملاك وتحت رقابة أمين الصندوق وعضو مجلس الإدارة.',
+    };
+  }
+  const cleanReason = reason.trim();
+  if (cleanReason.length < 3) {
+    return {
+      ok: false,
+      code: 'REASON_REQUIRED',
+      error: 'يجب كتابة سبب واضح للتعديل أو الحذف (3 أحرف على الأقل) لإثباته في سجل الرقابة.',
+    };
+  }
+  return { ok: true, cleanReason };
+}
+
+export function createOversightRecord(params: {
+  actorName: string;
+  actionType: 'edit' | 'delete';
+  entityType: OversightEntityType;
+  entityId: string;
+  entityLabel: string;
+  reason: string;
+  summary: string;
+  beforeSnapshot?: unknown;
+  afterSnapshot?: unknown;
+}): OversightChangeRecord {
+  runNonce += 1;
+  return {
+    id: `ovr-${Date.now()}-${runNonce}`,
+    timestamp: new Date().toISOString(),
+    actorRole: 'رئيس اتحاد الملاك',
+    actorName: params.actorName.trim() || 'رئيس اتحاد الملاك',
+    actionType: params.actionType,
+    entityType: params.entityType,
+    entityId: params.entityId,
+    entityLabel: params.entityLabel,
+    reason: params.reason.trim(),
+    summary: params.summary,
+    beforeSnapshot: params.beforeSnapshot,
+    afterSnapshot: params.afterSnapshot,
+    treasurerReview: {
+      status: 'pending',
+      reviewerRole: 'أمين الصندوق',
+    },
+    boardReview: {
+      status: 'pending',
+      reviewerRole: 'عضو مجلس إدارة',
+    },
+  };
+}
+
+export function appendOversightRecord(
+  building: BuildingData,
+  record: OversightChangeRecord
+): BuildingData {
+  const existing = building.oversightLog ?? [];
+  const auditEvent = makeAuditEvent(
+    'رئيس اتحاد الملاك',
+    record.actionType === 'delete' ? 'PRESIDENT_OVERSIGHT_DELETE' : 'PRESIDENT_OVERSIGHT_EDIT',
+    record.entityId,
+    `${record.actionType === 'delete' ? 'حذف' : 'تعديل'} تحت رقابة المجلس: ${record.summary}`,
+    record.reason
+  );
+  return {
+    ...building,
+    oversightLog: [record, ...existing].slice(0, 150),
+    auditLog: [auditEvent, ...building.auditLog].slice(0, 200),
+  };
+}
+
+export function presidentDeleteUnit(
+  building: BuildingData,
+  params: {
+    unitId: string;
+    actorRole: string;
+    actorName: string;
+    reason: string;
+  }
+): DomainResult<{ deletedUnit: Unit; oversight: OversightChangeRecord }> {
+  const check = assertPresidentAndReason(params.actorRole, params.reason);
+  if (!check.ok) return check;
+
+  const target = building.units.find((u) => u.id === params.unitId);
+  if (!target) {
+    return { ok: false, code: 'UNIT_NOT_FOUND', error: 'الوحدة غير موجودة.' };
+  }
+
+  const removedCharges = building.charges.filter((c) => c.unitId === target.id);
+  const removedAllocations = building.paymentAllocations.filter((a) => a.unitId === target.id);
+
+  const record = createOversightRecord({
+    actorName: params.actorName,
+    actionType: 'delete',
+    entityType: 'unit',
+    entityId: target.id,
+    entityLabel: `وحدة ${target.code}`,
+    reason: check.cleanReason,
+    summary: `حذف الوحدة ${target.code} (${target.floor}) مع ${removedCharges.length} مطالبة مرتبطة`,
+    beforeSnapshot: {
+      unit: target,
+      charges: removedCharges,
+      paymentAllocations: removedAllocations,
+    },
+  });
+
+  const nextBuilding = appendOversightRecord(
+    {
+      ...building,
+      units: building.units.filter((u) => u.id !== target.id),
+      charges: building.charges.filter((c) => c.unitId !== target.id),
+      paymentAllocations: building.paymentAllocations.filter((a) => a.unitId !== target.id),
+    },
+    record
+  );
+
+  return { ok: true, building: nextBuilding, data: { deletedUnit: target, oversight: record } };
+}
+
+export function presidentDeletePerson(
+  building: BuildingData,
+  params: {
+    personId: string;
+    actorRole: string;
+    actorName: string;
+    reason: string;
+  }
+): DomainResult<{ deletedPerson: Person; oversight: OversightChangeRecord }> {
+  const check = assertPresidentAndReason(params.actorRole, params.reason);
+  if (!check.ok) return check;
+
+  const target = building.people.find((p) => p.id === params.personId);
+  if (!target) {
+    return { ok: false, code: 'PERSON_NOT_FOUND', error: 'السجل غير موجود.' };
+  }
+
+  const affectedUnits = building.units.filter(
+    (u) => u.ownerId === target.id || u.tenantId === target.id
+  );
+  const fallbackOwnerId = building.people.find((p) => p.id !== target.id)?.id ?? '';
+
+  const record = createOversightRecord({
+    actorName: params.actorName,
+    actionType: 'delete',
+    entityType: 'person',
+    entityId: target.id,
+    entityLabel: target.name,
+    reason: check.cleanReason,
+    summary: `حذف السجل "${target.name}" (${target.role})`,
+    beforeSnapshot: {
+      person: target,
+      affectedUnits,
+    },
+  });
+
+  const nextUnits = building.units.map((u) => {
+    if (u.ownerId === target.id || u.tenantId === target.id) {
+      return {
+        ...u,
+        ownerId: u.ownerId === target.id ? fallbackOwnerId : u.ownerId,
+        tenantId: u.tenantId === target.id ? undefined : u.tenantId,
+      };
+    }
+    return u;
+  });
+
+  const nextBuilding = appendOversightRecord(
+    {
+      ...building,
+      people: building.people.filter((p) => p.id !== target.id),
+      units: nextUnits,
+    },
+    record
+  );
+
+  return { ok: true, building: nextBuilding, data: { deletedPerson: target, oversight: record } };
+}
+
+export function presidentEditCharge(
+  building: BuildingData,
+  params: {
+    chargeId: string;
+    title: string;
+    category: ChargeItem['category'];
+    period: string;
+    dueDate: string;
+    amountInput: string | number;
+    actorRole: string;
+    actorName: string;
+    reason: string;
+  }
+): DomainResult<{ updatedCharge: ChargeItem; oversight: OversightChangeRecord }> {
+  const check = assertPresidentAndReason(params.actorRole, params.reason);
+  if (!check.ok) return check;
+
+  const target = building.charges.find((c) => c.id === params.chargeId);
+  if (!target) {
+    return { ok: false, code: 'CHARGE_NOT_FOUND', error: 'المطالبة غير موجودة.' };
+  }
+
+  const parsed = parseEgpToMinor(params.amountInput, { allowZero: false });
+  if (!parsed.ok) {
+    return { ok: false, code: 'INVALID_AMOUNT', error: parsed.error };
+  }
+
+  const cleanTitle = params.title.trim();
+  if (!cleanTitle) {
+    return { ok: false, code: 'EMPTY_TITLE', error: 'عنوان المطالبة مطلوب.' };
+  }
+
+  const updatedCharge: ChargeItem = {
+    ...target,
+    title: cleanTitle,
+    category: params.category,
+    period: isCanonicalPeriod(params.period) ? params.period : target.period,
+    dueDate: isValidIsoDate(params.dueDate) ? params.dueDate : target.dueDate,
+    amountMinor: parsed.minor,
+    amountEgp: minorToEgp(parsed.minor),
+  };
+
+  const unitCode = building.units.find((u) => u.id === target.unitId)?.code ?? target.unitId;
+  const record = createOversightRecord({
+    actorName: params.actorName,
+    actionType: 'edit',
+    entityType: 'charge',
+    entityId: target.id,
+    entityLabel: `مطالبة ${unitCode} — ${target.title}`,
+    reason: check.cleanReason,
+    summary: `تعديل مطالبة الوحدة ${unitCode} من ${formatMinorEgp(resolveAmountMinor(target.amountEgp, target.amountMinor))} إلى ${formatMinorEgp(parsed.minor)}`,
+    beforeSnapshot: target,
+    afterSnapshot: updatedCharge,
+  });
+
+  const nextBuilding = appendOversightRecord(
+    {
+      ...building,
+      charges: building.charges.map((c) => (c.id === target.id ? updatedCharge : c)),
+    },
+    record
+  );
+
+  return { ok: true, building: nextBuilding, data: { updatedCharge, oversight: record } };
+}
+
+export function presidentDeleteCharge(
+  building: BuildingData,
+  params: {
+    chargeId: string;
+    actorRole: string;
+    actorName: string;
+    reason: string;
+  }
+): DomainResult<{ deletedCharge: ChargeItem; oversight: OversightChangeRecord }> {
+  const check = assertPresidentAndReason(params.actorRole, params.reason);
+  if (!check.ok) return check;
+
+  const target = building.charges.find((c) => c.id === params.chargeId);
+  if (!target) {
+    return { ok: false, code: 'CHARGE_NOT_FOUND', error: 'المطالبة غير موجودة.' };
+  }
+
+  const removedAllocations = building.paymentAllocations.filter((a) => a.chargeId === target.id);
+  const unitCode = building.units.find((u) => u.id === target.unitId)?.code ?? target.unitId;
+
+  const record = createOversightRecord({
+    actorName: params.actorName,
+    actionType: 'delete',
+    entityType: 'charge',
+    entityId: target.id,
+    entityLabel: `مطالبة ${unitCode} — ${target.title}`,
+    reason: check.cleanReason,
+    summary: `حذف مطالبة الوحدة ${unitCode} (${target.title}) بقيمة ${formatMinorEgp(resolveAmountMinor(target.amountEgp, target.amountMinor))}`,
+    beforeSnapshot: {
+      charge: target,
+      paymentAllocations: removedAllocations,
+    },
+  });
+
+  const nextBuilding = appendOversightRecord(
+    {
+      ...building,
+      charges: building.charges.filter((c) => c.id !== target.id),
+      paymentAllocations: building.paymentAllocations.filter((a) => a.chargeId !== target.id),
+    },
+    record
+  );
+
+  return { ok: true, building: nextBuilding, data: { deletedCharge: target, oversight: record } };
+}
+
+export function presidentEditIncomeExpense(
+  building: BuildingData,
+  params: {
+    entryId: string;
+    description: string;
+    category: string;
+    amountInput: string | number;
+    date: string;
+    accountId: FinancialAccountId;
+    supplierName?: string;
+    actorRole: string;
+    actorName: string;
+    reason: string;
+  }
+): DomainResult<{ updatedEntry: ExpenseIncomeEntry; oversight: OversightChangeRecord }> {
+  const check = assertPresidentAndReason(params.actorRole, params.reason);
+  if (!check.ok) return check;
+
+  const target = building.incomeExpenses.find((e) => e.id === params.entryId);
+  if (!target) {
+    return { ok: false, code: 'ENTRY_NOT_FOUND', error: 'القيد المالي غير موجود.' };
+  }
+
+  const parsed = parseEgpToMinor(params.amountInput, { allowZero: false });
+  if (!parsed.ok) {
+    return { ok: false, code: 'INVALID_AMOUNT', error: parsed.error };
+  }
+
+  const updatedEntry: ExpenseIncomeEntry = {
+    ...target,
+    description: params.description.trim() || target.description,
+    category: params.category.trim() || target.category,
+    amountMinor: parsed.minor,
+    amountEgp: minorToEgp(parsed.minor),
+    date: isValidIsoDate(params.date) ? params.date : target.date,
+    accountId: params.accountId,
+    supplierName: params.supplierName?.trim() || undefined,
+  };
+
+  const record = createOversightRecord({
+    actorName: params.actorName,
+    actionType: 'edit',
+    entityType: 'income_expense',
+    entityId: target.id,
+    entityLabel: `${target.type}: ${target.description}`,
+    reason: check.cleanReason,
+    summary: `تصحيح ${target.type} "${target.description}" من ${formatMinorEgp(resolveAmountMinor(target.amountEgp, target.amountMinor))} إلى ${formatMinorEgp(parsed.minor)}`,
+    beforeSnapshot: target,
+    afterSnapshot: updatedEntry,
+  });
+
+  const nextBuilding = appendOversightRecord(
+    {
+      ...building,
+      incomeExpenses: building.incomeExpenses.map((e) => (e.id === target.id ? updatedEntry : e)),
+    },
+    record
+  );
+
+  return { ok: true, building: nextBuilding, data: { updatedEntry, oversight: record } };
+}
+
+export function presidentDeleteIncomeExpense(
+  building: BuildingData,
+  params: {
+    entryId: string;
+    actorRole: string;
+    actorName: string;
+    reason: string;
+  }
+): DomainResult<{ deletedEntry: ExpenseIncomeEntry; oversight: OversightChangeRecord }> {
+  const check = assertPresidentAndReason(params.actorRole, params.reason);
+  if (!check.ok) return check;
+
+  const target = building.incomeExpenses.find((e) => e.id === params.entryId);
+  if (!target) {
+    return { ok: false, code: 'ENTRY_NOT_FOUND', error: 'القيد المالي غير موجود.' };
+  }
+
+  const record = createOversightRecord({
+    actorName: params.actorName,
+    actionType: 'delete',
+    entityType: 'income_expense',
+    entityId: target.id,
+    entityLabel: `${target.type}: ${target.description}`,
+    reason: check.cleanReason,
+    summary: `حذف ${target.type} "${target.description}" بقيمة ${formatMinorEgp(resolveAmountMinor(target.amountEgp, target.amountMinor))}`,
+    beforeSnapshot: target,
+  });
+
+  const nextBuilding = appendOversightRecord(
+    {
+      ...building,
+      incomeExpenses: building.incomeExpenses.filter((e) => e.id !== target.id),
+    },
+    record
+  );
+
+  return { ok: true, building: nextBuilding, data: { deletedEntry: target, oversight: record } };
+}
+
+export function presidentDeleteReceipt(
+  building: BuildingData,
+  params: {
+    receiptId: string;
+    actorRole: string;
+    actorName: string;
+    reason: string;
+  }
+): DomainResult<{ deletedReceipt: Receipt; oversight: OversightChangeRecord }> {
+  const check = assertPresidentAndReason(params.actorRole, params.reason);
+  if (!check.ok) return check;
+
+  const target = building.receipts.find((r) => r.id === params.receiptId);
+  if (!target) {
+    return { ok: false, code: 'RECEIPT_NOT_FOUND', error: 'الإيصال غير موجود.' };
+  }
+
+  const removedAllocations = building.paymentAllocations.filter((a) => a.receiptId === target.id);
+
+  const record = createOversightRecord({
+    actorName: params.actorName,
+    actionType: 'delete',
+    entityType: 'receipt',
+    entityId: target.id,
+    entityLabel: `إيصال ${target.receiptNumber}`,
+    reason: check.cleanReason,
+    summary: `حذف الإيصال ${target.receiptNumber} بقيمة ${formatMinorEgp(resolveAmountMinor(target.amountEgp, target.amountMinor))}`,
+    beforeSnapshot: {
+      receipt: target,
+      paymentAllocations: removedAllocations,
+    },
+  });
+
+  const nextBuilding = appendOversightRecord(
+    {
+      ...building,
+      receipts: building.receipts.filter((r) => r.id !== target.id),
+      paymentAllocations: building.paymentAllocations.filter((a) => a.receiptId !== target.id),
+    },
+    record
+  );
+
+  return { ok: true, building: nextBuilding, data: { deletedReceipt: target, oversight: record } };
+}
+
+export function presidentDeletePaymentSubmission(
+  building: BuildingData,
+  params: {
+    submissionId: string;
+    actorRole: string;
+    actorName: string;
+    reason: string;
+  }
+): DomainResult<{ deletedSubmission: PaymentSubmission; oversight: OversightChangeRecord }> {
+  const check = assertPresidentAndReason(params.actorRole, params.reason);
+  if (!check.ok) return check;
+
+  const target = building.paymentSubmissions.find((s) => s.id === params.submissionId);
+  if (!target) {
+    return { ok: false, code: 'SUBMISSION_NOT_FOUND', error: 'طلب السداد غير موجود.' };
+  }
+
+  const record = createOversightRecord({
+    actorName: params.actorName,
+    actionType: 'delete',
+    entityType: 'payment_submission',
+    entityId: target.id,
+    entityLabel: `طلب سداد ${target.referenceNumber}`,
+    reason: check.cleanReason,
+    summary: `حذف طلب سداد مرجع ${target.referenceNumber} بقيمة ${formatMinorEgp(resolveAmountMinor(target.amountEgp, target.amountMinor))}`,
+    beforeSnapshot: target,
+  });
+
+  const nextBuilding = appendOversightRecord(
+    {
+      ...building,
+      paymentSubmissions: building.paymentSubmissions.filter((s) => s.id !== target.id),
+    },
+    record
+  );
+
+  return { ok: true, building: nextBuilding, data: { deletedSubmission: target, oversight: record } };
+}
+
+export function presidentUpdateAccount(
+  building: BuildingData,
+  params: {
+    accountId: FinancialAccountId;
+    openingBalanceInput: string | number;
+    label: string;
+    subtitle: string;
+    institution: string;
+    actorRole: string;
+    actorName: string;
+    reason: string;
+  }
+): DomainResult<{ oversight: OversightChangeRecord }> {
+  const check = assertPresidentAndReason(params.actorRole, params.reason);
+  if (!check.ok) return check;
+
+  const parsed = parseEgpToMinor(params.openingBalanceInput, { allowZero: true });
+  if (!parsed.ok) {
+    return { ok: false, code: 'INVALID_AMOUNT', error: parsed.error };
+  }
+
+  const prevBalance = building.openingBalances[params.accountId] ?? 0;
+  const prevMeta = building.accountMeta[params.accountId];
+  const nextBalance = minorToEgp(parsed.minor);
+  const nextMeta = {
+    label: params.label.trim() || prevMeta.label,
+    subtitle: params.subtitle.trim() || prevMeta.subtitle,
+    institution: params.institution.trim() || prevMeta.institution,
+  };
+
+  const record = createOversightRecord({
+    actorName: params.actorName,
+    actionType: 'edit',
+    entityType: 'account',
+    entityId: params.accountId,
+    entityLabel: prevMeta.label,
+    reason: check.cleanReason,
+    summary: `تعديل الحساب "${prevMeta.label}" — الرصيد الافتتاحي من ${prevBalance} إلى ${nextBalance} ج.م`,
+    beforeSnapshot: {
+      accountId: params.accountId,
+      openingBalance: prevBalance,
+      meta: prevMeta,
+    },
+    afterSnapshot: {
+      accountId: params.accountId,
+      openingBalance: nextBalance,
+      meta: nextMeta,
+    },
+  });
+
+  const nextBuilding = appendOversightRecord(
+    {
+      ...building,
+      openingBalances: {
+        ...building.openingBalances,
+        [params.accountId]: nextBalance,
+      },
+      accountMeta: {
+        ...building.accountMeta,
+        [params.accountId]: nextMeta,
+      },
+    },
+    record
+  );
+
+  return { ok: true, building: nextBuilding, data: { oversight: record } };
+}
+
+export function reviewOversightChange(
+  building: BuildingData,
+  params: {
+    recordId: string;
+    reviewerRole: string;
+    reviewerName: string;
+    decision: 'approved' | 'objected';
+    note?: string;
+    rollback?: boolean;
+  }
+): DomainResult<{ record: OversightChangeRecord; affectedSections: string[]; restoredRoot?: boolean }> {
+  if (
+    params.reviewerRole !== 'أمين الصندوق' &&
+    params.reviewerRole !== 'عضو مجلس إدارة'
+  ) {
+    return {
+      ok: false,
+      code: 'OVERSIGHT_ROLE_DENIED',
+      error: 'المراجعة والرقابة متاحة فقط لأمين الصندوق أو عضو مجلس الإدارة.',
+    };
+  }
+
+  const list = building.oversightLog ?? [];
+  const target = list.find((r) => r.id === params.recordId);
+  if (!target) {
+    return { ok: false, code: 'RECORD_NOT_FOUND', error: 'سجل الرقابة غير موجود.' };
+  }
+
+  const cleanNote = (params.note ?? '').trim();
+  if (params.decision === 'objected' && cleanNote.length < 3) {
+    return {
+      ok: false,
+      code: 'NOTE_REQUIRED',
+      error: 'يجب كتابة سبب الاعتراض (3 أحرف على الأقل).',
+    };
+  }
+
+  const nowIso = new Date().toISOString();
+  const reviewerDecision = {
+    status: params.decision,
+    reviewerRole: params.reviewerRole as 'أمين الصندوق' | 'عضو مجلس إدارة',
+    reviewerName: params.reviewerName.trim() || params.reviewerRole,
+    note: cleanNote || undefined,
+    reviewedAt: nowIso,
+  };
+
+  let nextBuilding: BuildingData = { ...building };
+  const affectedSections = new Set<string>(['governance']);
+  let restoredRoot = false;
+  let didRollback = Boolean(target.rolledBack);
+
+  if (params.rollback && !target.rolledBack && target.beforeSnapshot !== undefined) {
+    const snap = target.beforeSnapshot as Record<string, unknown>;
+    switch (target.entityType) {
+      case 'building': {
+        nextBuilding = {
+          ...nextBuilding,
+          name: String(snap.name ?? nextBuilding.name),
+          associationName: String(snap.associationName ?? nextBuilding.associationName),
+          city: String(snap.city ?? nextBuilding.city),
+          district: String(snap.district ?? nextBuilding.district),
+          address: String(snap.address ?? nextBuilding.address),
+          totalFloors: Number(snap.totalFloors ?? nextBuilding.totalFloors),
+          builtYear: Number(snap.builtYear ?? nextBuilding.builtYear),
+        };
+        restoredRoot = true;
+        didRollback = true;
+        break;
+      }
+      case 'account': {
+        const accountId = snap.accountId as FinancialAccountId;
+        if (accountId && (accountId === 'cash' || accountId === 'bank' || accountId === 'reserve')) {
+          nextBuilding = {
+            ...nextBuilding,
+            openingBalances: {
+              ...nextBuilding.openingBalances,
+              [accountId]: Number(snap.openingBalance ?? 0),
+            },
+            accountMeta: {
+              ...nextBuilding.accountMeta,
+              [accountId]: snap.meta as BuildingData['accountMeta']['cash'],
+            },
+          };
+          restoredRoot = true;
+          didRollback = true;
+        }
+        break;
+      }
+      case 'unit': {
+        if (target.actionType === 'delete') {
+          const restoredUnit = snap.unit as Unit | undefined;
+          const restoredCharges = (snap.charges as ChargeItem[] | undefined) ?? [];
+          const restoredAllocs = (snap.paymentAllocations as PaymentAllocationRecord[] | undefined) ?? [];
+          if (restoredUnit) {
+            nextBuilding = {
+              ...nextBuilding,
+              units: nextBuilding.units.some((u) => u.id === restoredUnit.id)
+                ? nextBuilding.units
+                : [...nextBuilding.units, restoredUnit],
+              charges: [
+                ...nextBuilding.charges,
+                ...restoredCharges.filter((rc) => !nextBuilding.charges.some((c) => c.id === rc.id)),
+              ],
+              paymentAllocations: [
+                ...nextBuilding.paymentAllocations,
+                ...restoredAllocs.filter(
+                  (ra) => !nextBuilding.paymentAllocations.some((a) => a.id === ra.id)
+                ),
+              ],
+            };
+            affectedSections.add('units');
+            affectedSections.add('charges');
+            affectedSections.add('payments');
+            didRollback = true;
+          }
+        } else {
+          const prevUnit = snap as unknown as Unit;
+          nextBuilding = {
+            ...nextBuilding,
+            units: nextBuilding.units.map((u) => (u.id === prevUnit.id ? prevUnit : u)),
+          };
+          affectedSections.add('units');
+          didRollback = true;
+        }
+        break;
+      }
+      case 'person': {
+        if (target.actionType === 'delete') {
+          const restoredPerson = snap.person as Person | undefined;
+          const affectedUnits = (snap.affectedUnits as Unit[] | undefined) ?? [];
+          if (restoredPerson) {
+            nextBuilding = {
+              ...nextBuilding,
+              people: nextBuilding.people.some((p) => p.id === restoredPerson.id)
+                ? nextBuilding.people
+                : [...nextBuilding.people, restoredPerson],
+              units: nextBuilding.units.map((u) => affectedUnits.find((au) => au.id === u.id) ?? u),
+            };
+            affectedSections.add('people');
+            affectedSections.add('units');
+            didRollback = true;
+          }
+        } else {
+          const prevPerson = snap as unknown as Person;
+          nextBuilding = {
+            ...nextBuilding,
+            people: nextBuilding.people.map((p) => (p.id === prevPerson.id ? prevPerson : p)),
+          };
+          affectedSections.add('people');
+          didRollback = true;
+        }
+        break;
+      }
+      case 'charge': {
+        if (target.actionType === 'delete') {
+          const restoredCharge = snap.charge as ChargeItem | undefined;
+          const restoredAllocs = (snap.paymentAllocations as PaymentAllocationRecord[] | undefined) ?? [];
+          if (restoredCharge) {
+            nextBuilding = {
+              ...nextBuilding,
+              charges: nextBuilding.charges.some((c) => c.id === restoredCharge.id)
+                ? nextBuilding.charges
+                : [...nextBuilding.charges, restoredCharge],
+              paymentAllocations: [
+                ...nextBuilding.paymentAllocations,
+                ...restoredAllocs.filter(
+                  (ra) => !nextBuilding.paymentAllocations.some((a) => a.id === ra.id)
+                ),
+              ],
+            };
+            affectedSections.add('charges');
+            affectedSections.add('payments');
+            didRollback = true;
+          }
+        } else {
+          const prevCharge = snap as unknown as ChargeItem;
+          nextBuilding = {
+            ...nextBuilding,
+            charges: nextBuilding.charges.map((c) => (c.id === prevCharge.id ? prevCharge : c)),
+          };
+          affectedSections.add('charges');
+          didRollback = true;
+        }
+        break;
+      }
+      case 'income_expense': {
+        const prevEntry = snap as unknown as ExpenseIncomeEntry;
+        if (target.actionType === 'delete') {
+          nextBuilding = {
+            ...nextBuilding,
+            incomeExpenses: nextBuilding.incomeExpenses.some((e) => e.id === prevEntry.id)
+              ? nextBuilding.incomeExpenses
+              : [prevEntry, ...nextBuilding.incomeExpenses],
+          };
+        } else {
+          nextBuilding = {
+            ...nextBuilding,
+            incomeExpenses: nextBuilding.incomeExpenses.map((e) =>
+              e.id === prevEntry.id ? prevEntry : e
+            ),
+          };
+        }
+        affectedSections.add('expenses');
+        didRollback = true;
+        break;
+      }
+      case 'receipt': {
+        const restoredReceipt = snap.receipt as Receipt | undefined;
+        const restoredAllocs = (snap.paymentAllocations as PaymentAllocationRecord[] | undefined) ?? [];
+        if (restoredReceipt) {
+          nextBuilding = {
+            ...nextBuilding,
+            receipts: nextBuilding.receipts.some((r) => r.id === restoredReceipt.id)
+              ? nextBuilding.receipts
+              : [restoredReceipt, ...nextBuilding.receipts],
+            paymentAllocations: [
+              ...nextBuilding.paymentAllocations,
+              ...restoredAllocs.filter(
+                (ra) => !nextBuilding.paymentAllocations.some((a) => a.id === ra.id)
+              ),
+            ],
+          };
+          affectedSections.add('payments');
+          didRollback = true;
+        }
+        break;
+      }
+      case 'payment_submission': {
+        const prevSub = snap as unknown as PaymentSubmission;
+        nextBuilding = {
+          ...nextBuilding,
+          paymentSubmissions: nextBuilding.paymentSubmissions.some((s) => s.id === prevSub.id)
+            ? nextBuilding.paymentSubmissions
+            : [prevSub, ...nextBuilding.paymentSubmissions],
+        };
+        didRollback = true;
+        break;
+      }
+      case 'supplier': {
+        const prevSup = snap as unknown as Supplier;
+        nextBuilding = {
+          ...nextBuilding,
+          suppliers:
+            target.actionType === 'delete'
+              ? nextBuilding.suppliers.some((s) => s.id === prevSup.id)
+                ? nextBuilding.suppliers
+                : [...nextBuilding.suppliers, prevSup]
+              : nextBuilding.suppliers.map((s) => (s.id === prevSup.id ? prevSup : s)),
+        };
+        affectedSections.add('operations');
+        didRollback = true;
+        break;
+      }
+      case 'inventory': {
+        const prevInv = snap as unknown as InventoryItem;
+        nextBuilding = {
+          ...nextBuilding,
+          inventory:
+            target.actionType === 'delete'
+              ? nextBuilding.inventory.some((i) => i.id === prevInv.id)
+                ? nextBuilding.inventory
+                : [...nextBuilding.inventory, prevInv]
+              : nextBuilding.inventory.map((i) => (i.id === prevInv.id ? prevInv : i)),
+        };
+        affectedSections.add('operations');
+        didRollback = true;
+        break;
+      }
+      case 'meeting': {
+        const prevMeet = snap as unknown as MeetingAgendaItem;
+        nextBuilding = {
+          ...nextBuilding,
+          meetings:
+            target.actionType === 'delete'
+              ? nextBuilding.meetings.some((m) => m.id === prevMeet.id)
+                ? nextBuilding.meetings
+                : [prevMeet, ...nextBuilding.meetings]
+              : nextBuilding.meetings.map((m) => (m.id === prevMeet.id ? prevMeet : m)),
+        };
+        affectedSections.add('governance');
+        didRollback = true;
+        break;
+      }
+      case 'ticket': {
+        const prevTk = snap as unknown as MaintenanceTicket;
+        nextBuilding = {
+          ...nextBuilding,
+          tickets:
+            target.actionType === 'delete'
+              ? nextBuilding.tickets.some((t) => t.id === prevTk.id)
+                ? nextBuilding.tickets
+                : [prevTk, ...nextBuilding.tickets]
+              : nextBuilding.tickets.map((t) => (t.id === prevTk.id ? prevTk : t)),
+        };
+        didRollback = true;
+        break;
+      }
+      case 'invitation': {
+        const prevInv = snap as unknown as Invitation;
+        nextBuilding = {
+          ...nextBuilding,
+          invitations: nextBuilding.invitations.some((i) => i.id === prevInv.id)
+            ? nextBuilding.invitations
+            : [prevInv, ...nextBuilding.invitations],
+        };
+        didRollback = true;
+        break;
+      }
+      default:
+        break;
+    }
+  }
+
+  const updatedRecord: OversightChangeRecord = {
+    ...target,
+    treasurerReview:
+      params.reviewerRole === 'أمين الصندوق' ? reviewerDecision : target.treasurerReview,
+    boardReview:
+      params.reviewerRole === 'عضو مجلس إدارة' ? reviewerDecision : target.boardReview,
+    rolledBack: didRollback || undefined,
+    rolledBackAt: didRollback && !target.rolledBack ? nowIso : target.rolledBackAt,
+    rolledBackByRole:
+      didRollback && !target.rolledBack ? params.reviewerRole : target.rolledBackByRole,
+    rollbackNote: didRollback && !target.rolledBack ? cleanNote || undefined : target.rollbackNote,
+  };
+
+  const auditEvent = makeAuditEvent(
+    params.reviewerRole,
+    didRollback && !target.rolledBack ? 'OVERSIGHT_ROLLED_BACK' : 'OVERSIGHT_REVIEWED',
+    target.entityId,
+    `${params.reviewerRole}: ${
+      didRollback && !target.rolledBack
+        ? 'اعتراض واستعادة الحالة السابقة'
+        : params.decision === 'approved'
+        ? 'اعتماد ومطابقة تعديل الرئيس'
+        : 'تسجيل اعتراض رقابي'
+    } — ${target.entityLabel}`,
+    cleanNote || undefined
+  );
+
+  nextBuilding = {
+    ...nextBuilding,
+    oversightLog: list.map((r) => (r.id === updatedRecord.id ? updatedRecord : r)),
+    auditLog: [auditEvent, ...nextBuilding.auditLog].slice(0, 200),
+  };
+
+  return {
+    ok: true,
+    building: nextBuilding,
+    data: {
+      record: updatedRecord,
+      affectedSections: Array.from(affectedSections),
+      restoredRoot,
+    },
   };
 }

@@ -47,7 +47,7 @@ export const NAV_ITEMS: NavItem[] = [
   { id: 'units', label: 'إدارة الوحدات', group: 'العقار والأعضاء', icon: Home },
   { id: 'owners', label: 'الملاك والمستأجرون', group: 'العقار والأعضاء', icon: Users },
   { id: 'invitations', label: 'الدعوات ومعاينة QR', group: 'العقار والأعضاء', icon: QrCode },
-  { id: 'settings', label: 'الإعدادات والعضوية', group: 'العقار والأعضاء', icon: Settings },
+  { id: 'settings', label: 'الإعدادات والرقابة', group: 'العقار والأعضاء', icon: Settings },
 
   { id: 'accounts', label: 'الحسابات المالية', group: 'المالية والمحاسبة', icon: Wallet, ownerAllowed: true },
   { id: 'owner-statement', label: 'كشف حساب مالك مجمّع', group: 'المالية والمحاسبة', icon: FileSpreadsheet, ownerAllowed: true },
@@ -94,6 +94,11 @@ export const Layout: React.FC<LayoutProps> = ({
 
   const isTenant = activeRole === 'مستأجر';
   const isOwnerOnly = activeRole === 'مالك وحدة';
+  const pendingOversightCount = (activeBuilding.oversightLog ?? []).filter(
+    (r) =>
+      !r.rolledBack &&
+      (r.treasurerReview.status === 'pending' || r.boardReview.status === 'pending')
+  ).length;
 
   const visibleNavItems = NAV_ITEMS.filter((item) => {
     if (isTenant) return Boolean(item.tenantAllowed);
@@ -184,7 +189,12 @@ export const Layout: React.FC<LayoutProps> = ({
                           active ? 'text-teal-700' : 'text-slate-400'
                         }`}
                       />
-                      <span className="truncate">{item.label}</span>
+                      <span className="truncate flex-1">{item.label}</span>
+                      {item.id === 'settings' && pendingOversightCount > 0 && (
+                        <span className="font-mono-num text-[11px] font-bold text-amber-700 shrink-0">
+                          ({pendingOversightCount})
+                        </span>
+                      )}
                     </button>
                   );
                 })}
@@ -198,14 +208,14 @@ export const Layout: React.FC<LayoutProps> = ({
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900">
-      {/* Persistent Non-Production Demo Banner (hidden in real Live Sovereign Mode) */}
+      {/* Persistent Non-Production Demo Banner (hidden in real Live Mode) */}
       {!isLiveMode && (
-        <div className="no-print bg-amber-50 border-b border-amber-200 text-amber-950 px-4 py-1.5 text-xs flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <span className="font-semibold">DEMO / NON-PRODUCTION</span>
-            <span aria-hidden="true">·</span>
-            <span>
-              وضع المعاينة التفاعلية ببيانات تجريبية محلية — جاهز للربط بقاعدة Firebase المستقلة لكل عمارة عند النشر
+        <div className="no-print bg-amber-50 border-b border-amber-200 text-amber-950 px-3 sm:px-4 py-1.5 text-[11px] sm:text-xs flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="font-semibold shrink-0">وضع المعاينة</span>
+            <span aria-hidden="true" className="hidden sm:inline">·</span>
+            <span className="truncate hidden sm:inline">
+              بيانات تجريبية محلية للتجربة قبل الربط الفعلي
             </span>
           </div>
           <button
@@ -213,7 +223,7 @@ export const Layout: React.FC<LayoutProps> = ({
             onClick={() => handleSelect('onboarding-wizard')}
             className="text-amber-900 underline underline-offset-2 hover:text-amber-700 font-medium whitespace-nowrap shrink-0"
           >
-            معالج ربط عمارة جديدة
+            إنشاء عمارة جديدة
           </button>
         </div>
       )}
@@ -240,24 +250,27 @@ export const Layout: React.FC<LayoutProps> = ({
         {/* Main Viewport */}
         <div className="flex-1 flex flex-col min-w-0">
           {/* 3-Zone Top Bar */}
-          <header className="no-print bg-white border-b border-slate-200 px-4 sm:px-6 py-3 flex items-center justify-between gap-4">
-            <div className="flex items-center gap-3 min-w-0">
+          <header className="no-print bg-white border-b border-slate-200 px-3 sm:px-6 py-2.5 sm:py-3 flex items-center justify-between gap-2 sm:gap-4">
+            <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(true)}
-                className="lg:hidden p-2 rounded-md border border-slate-200 text-slate-700 hover:bg-slate-50"
+                className="lg:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 shrink-0"
                 aria-label="فتح القائمة"
               >
                 <Menu className="w-4 h-4" />
               </button>
-              <div className="text-sm text-slate-500 truncate">
-                <span className="text-slate-800 font-medium">
+              <div className="text-xs sm:text-sm text-slate-500 min-w-0 truncate">
+                <span className="text-slate-900 font-semibold">
                   {activeBuilding.name}
                 </span>
-                <span className="mx-2 text-slate-300">/</span>
-                <span className="text-slate-600">
+                <span className="hidden sm:inline mx-2 text-slate-300">/</span>
+                <span className="hidden sm:inline text-slate-600">
                   {currentNav?.label ?? 'لوحة التحكم'}
                 </span>
+                <div className="sm:hidden text-[11px] text-slate-500 truncate">
+                  {currentNav?.label ?? 'لوحة التحكم'} · {activeRole}
+                </div>
               </div>
             </div>
 
@@ -265,21 +278,23 @@ export const Layout: React.FC<LayoutProps> = ({
               {hubUserName ? `${hubUserName} · ${activeRole}` : activeRole}
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
-              <PWAInstallButton />
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <div className="hidden sm:block">
+                <PWAInstallButton />
+              </div>
               {isLiveMode && onSignOutLive ? (
                 <button
                   type="button"
                   onClick={onSignOutLive}
-                  className="px-3 py-1.5 text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-md hover:bg-rose-50 transition-colors whitespace-nowrap shrink-0"
+                  className="px-2.5 sm:px-3 py-1.5 min-h-[36px] text-xs font-medium text-rose-700 bg-white border border-rose-200 rounded-lg hover:bg-rose-50 transition-colors whitespace-nowrap shrink-0"
                 >
-                  خروج آمن
+                  خروج
                 </button>
               ) : (
                 <button
                   type="button"
                   onClick={() => handleSelect('building-switcher')}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
+                  className="px-2.5 sm:px-3 py-1.5 min-h-[36px] text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
                 >
                   تبديل العقار
                 </button>
@@ -287,7 +302,7 @@ export const Layout: React.FC<LayoutProps> = ({
             </div>
           </header>
 
-          <main className="flex-1 p-4 sm:p-6 pb-20 lg:pb-6 max-w-7xl w-full mx-auto">
+          <main className="flex-1 p-3 sm:p-6 pb-24 lg:pb-6 max-w-7xl w-full mx-auto overflow-x-hidden">
             {children}
           </main>
         </div>
@@ -296,7 +311,7 @@ export const Layout: React.FC<LayoutProps> = ({
       {/* Crisp Banking-Style Mobile Bottom Navigation (<= 15% viewport height) */}
       <nav
         aria-label="التنقل السريع"
-        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-white border-t border-slate-200 grid grid-cols-5"
+        className="no-print lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-white/95 backdrop-blur-xs border-t border-slate-200 grid grid-cols-5"
       >
         {mobileBottomItems.map((item) => {
           const Icon = item.icon;
@@ -312,12 +327,12 @@ export const Layout: React.FC<LayoutProps> = ({
                   handleSelect(item.id);
                 }
               }}
-              className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors ${
+              className={`flex flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-medium transition-colors min-w-0 ${
                 isActive ? 'text-teal-700 font-semibold' : 'text-slate-500'
               }`}
             >
-              <Icon className="w-5 h-5" />
-              <span className="truncate">{item.label}</span>
+              <Icon className="w-5 h-5 shrink-0" />
+              <span className="truncate max-w-full">{item.label}</span>
             </button>
           );
         })}

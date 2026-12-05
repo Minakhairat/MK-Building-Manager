@@ -29,12 +29,20 @@ export const CollectionsVsAssessmentsChart: React.FC<{ data: MonthlyPoint[] }> =
   const groupW = data.length > 0 ? plotW / data.length : plotW;
   const barW = Math.min(20, Math.max(10, groupW * 0.28));
 
+  if (data.length === 0) {
+    return (
+      <div className="py-10 text-center text-sm text-slate-500">
+        لا توجد مطالبات أو تحصيلات مسجلة بعد لعرض المقارنة الشهرية.
+      </div>
+    );
+  }
+
   const active = hoverIdx !== null ? data[hoverIdx] : null;
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 w-full overflow-hidden">
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-        <div className="flex items-center gap-4">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-4">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-xs bg-slate-300 inline-block" />
             المطالبات المفوترة
@@ -44,16 +52,16 @@ export const CollectionsVsAssessmentsChart: React.FC<{ data: MonthlyPoint[] }> =
             التحصيلات الفعلية
           </span>
         </div>
-        <div className="font-mono-num text-xs text-slate-700 min-h-4">
+        <div className="font-mono-num text-[11px] sm:text-xs text-slate-700 min-h-4 break-words">
           {active
             ? `${active.label}: مطالبات ${formatEgp(active.billed)} / محصّل ${formatEgp(active.collected)}`
-            : 'مرّر المؤشر على الأعمدة لعرض التفاصيل الشهرية'}
+            : 'المس أو مرّر على الأعمدة لعرض التفاصيل'}
         </div>
       </div>
 
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="w-full h-56 overflow-visible"
+        className="w-full h-48 sm:h-56 block"
         role="img"
         aria-label="رسم بياني للمطالبات مقابل التحصيلات الشهرية"
       >
@@ -235,15 +243,16 @@ export const ExpenseBreakdownChart: React.FC<{
         </svg>
       </div>
 
-      <div className="space-y-2">
+      <div className="space-y-2 min-w-0">
         {slices.map((s) => {
           const pct = ((s.amountEgp / total) * 100).toFixed(1);
           return (
             <div
               key={s.category}
+              onClick={() => setSelectedCat(selectedCat === s.category ? null : s.category)}
               onMouseEnter={() => setSelectedCat(s.category)}
               onMouseLeave={() => setSelectedCat(null)}
-              className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-xs transition-colors cursor-pointer ${
+              className={`flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-md text-xs transition-colors cursor-pointer ${
                 selectedCat === s.category ? 'bg-slate-100' : 'hover:bg-slate-50'
               }`}
             >
@@ -254,7 +263,7 @@ export const ExpenseBreakdownChart: React.FC<{
                 />
                 <span className="text-slate-700 truncate">{s.category}</span>
               </div>
-              <div className="flex items-center gap-2 shrink-0 font-mono-num text-slate-900">
+              <div className="flex items-center gap-1.5 shrink-0 font-mono-num text-slate-900">
                 <span>{formatEgp(s.amountEgp)}</span>
                 <span className="text-slate-400">({pct}%)</span>
               </div>
@@ -302,12 +311,13 @@ export const BalanceTrendChart: React.FC<{ data: MonthlyPoint[] }> = ({
   const area = `${points[0].x},${padTop + plotH} ${polyline} ${points[points.length - 1].x},${padTop + plotH}`;
 
   return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      className="w-full h-40 overflow-visible"
-      role="img"
-      aria-label="تطور الرصيد النقدي المجمع للعقار"
-    >
+    <div className="w-full overflow-hidden">
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="w-full h-36 sm:h-40 block"
+        role="img"
+        aria-label="تطور الرصيد النقدي المجمع للعقار"
+      >
       {[0, 0.5, 1].map((r) => {
         const y = padTop + plotH * (1 - r);
         const val = Math.round(minVal + span * r);
@@ -358,5 +368,6 @@ export const BalanceTrendChart: React.FC<{ data: MonthlyPoint[] }> = ({
         </g>
       ))}
     </svg>
+    </div>
   );
 };

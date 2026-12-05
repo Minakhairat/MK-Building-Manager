@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Download, MessageCircle, Printer } from 'lucide-react';
-import type { BuildingData, FinancialAccountId } from '../types';
+import { Download, MessageCircle, Pencil, Printer, ShieldCheck } from 'lucide-react';
+import type { BuildingData, DemoRole, FinancialAccountId } from '../types';
+import type { ActionOutcome } from '../App';
 import {
   computeAccountDetails,
   computeOwnerConsolidated,
@@ -24,9 +25,27 @@ const ACCOUNT_IDS: FinancialAccountId[] = ['cash', 'bank', 'reserve'];
 
 export const FinancialAccountsScreen: React.FC<{
   building: BuildingData;
-}> = ({ building }) => {
+  activeRole: DemoRole;
+  onUpdateAccount?: (params: {
+    accountId: FinancialAccountId;
+    openingBalance: number;
+    label: string;
+    institution: string;
+    subtitle: string;
+    reason: string;
+  }) => ActionOutcome;
+}> = ({ building, activeRole, onUpdateAccount }) => {
+  const isPresident = activeRole === 'رئيس اتحاد الملاك';
   const [selectedAccount, setSelectedAccount] =
     useState<FinancialAccountId>('bank');
+  const [editingAccount, setEditingAccount] = useState<FinancialAccountId | null>(null);
+  const [editLabel, setEditLabel] = useState('');
+  const [editInstitution, setEditInstitution] = useState('');
+  const [editSubtitle, setEditSubtitle] = useState('');
+  const [editOpeningBalance, setEditOpeningBalance] = useState('0');
+  const [editReason, setEditReason] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [feedback, setFeedback] = useState<string | null>(null);
 
   const detailsMap = {
     cash: computeAccountDetails(building, 'cash'),
@@ -37,58 +56,116 @@ export const FinancialAccountsScreen: React.FC<{
   const activeDetails = detailsMap[selectedAccount];
   const meta = building.accountMeta[selectedAccount];
 
+  const openEditAccount = (id: FinancialAccountId) => {
+    const info = building.accountMeta[id];
+    setEditingAccount(id);
+    setEditLabel(info.label);
+    setEditInstitution(info.institution);
+    setEditSubtitle(info.subtitle);
+    setEditOpeningBalance(String(building.openingBalances[id] ?? 0));
+    setEditReason('');
+    setEditError(null);
+  };
+
+  const handleSaveAccount = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingAccount || !onUpdateAccount) return;
+    setEditError(null);
+    const res = onUpdateAccount({
+      accountId: editingAccount,
+      openingBalance: Number(editOpeningBalance),
+      label: editLabel.trim() || building.accountMeta[editingAccount].label,
+      institution: editInstitution.trim(),
+      subtitle: editSubtitle.trim(),
+      reason: editReason.trim(),
+    });
+    if (!res.ok) {
+      setEditError(res.error ?? 'تعذر تعديل الحساب المالي.');
+      return;
+    }
+    setEditingAccount(null);
+    setFeedback('تم تحديث الحساب المالي وتسجيل التعديل في سجل رقابة أمين الصندوق ومجلس الإدارة.');
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       <div>
         <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
           الحسابات المالية وسجل الحركات
         </h1>
-        <p className="text-sm text-slate-600 mt-1">
+        <p className="text-xs sm:text-sm text-slate-600 mt-1">
           انقر على أي حساب لعرض الرصيد الافتتاحي والتدفقات الداخلة والخارجة المكوّنة لرصيده الحالي.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {feedback && (
+        <div className="px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center justify-between gap-3">
+          <span>{feedback}</span>
+          <button
+            type="button"
+            onClick={() => setFeedback(null)}
+            className="text-emerald-800 font-semibold hover:underline shrink-0"
+          >
+            إخفاء
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 sm:gap-4">
         {ACCOUNT_IDS.map((id) => {
           const info = building.accountMeta[id];
           const det = detailsMap[id];
           const selected = selectedAccount === id;
           return (
-            <button
+            <div
               key={id}
-              type="button"
               onClick={() => setSelectedAccount(id)}
-              className={`text-right bg-white border rounded-xl p-5 transition-colors flex flex-col justify-between gap-3 ${
+              className={`cursor-pointer text-right bg-white border rounded-xl p-4 sm:p-5 transition-colors flex flex-col justify-between gap-3 ${
                 selected ? 'border-teal-600 bg-teal-50/20' : 'border-slate-200 hover:bg-slate-50'
               }`}
             >
-              <div>
-                <div className="text-xs text-slate-500">{info.institution}</div>
-                <div className="font-display text-base font-bold text-slate-900 mt-0.5">
-                  {info.label}
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-xs text-slate-500 truncate">{info.institution}</div>
+                  <div className="font-display text-base font-bold text-slate-900 mt-0.5 truncate">
+                    {info.label}
+                  </div>
                 </div>
+                {isPresident && onUpdateAccount && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openEditAccount(id);
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-md hover:bg-teal-100 shrink-0"
+                  >
+                    <Pencil className="w-3 h-3" />
+                    <span>تعديل</span>
+                  </button>
+                )}
               </div>
-              <div className="font-mono-num text-2xl font-semibold text-slate-900">
+              <div className="font-mono-num text-xl sm:text-2xl font-semibold text-slate-900">
                 {formatEgp(det.currentBalance)}
               </div>
-              <div className="flex items-center justify-between text-xs text-slate-500 border-t border-slate-100 pt-2">
-                <span>وارد: {formatEgp(det.totalInflow)}</span>
-                <span>منصرف: {formatEgp(det.totalOutflow)}</span>
+              <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-slate-500 border-t border-slate-100 pt-2">
+                <span className="font-mono-num">وارد: {formatEgp(det.totalInflow)}</span>
+                <span className="font-mono-num">منصرف: {formatEgp(det.totalOutflow)}</span>
               </div>
-            </button>
+            </div>
           );
         })}
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-4">
-          <div>
+        <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
             <h2 className="font-display text-base font-bold text-slate-900">
               دفتر حركات: {meta.label}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">{meta.subtitle}</p>
           </div>
-          <div className="flex flex-wrap items-center gap-4 text-xs">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs">
             <span>
               رصيد افتتاحي:{' '}
               <strong className="font-mono-num text-slate-900">
@@ -119,15 +196,15 @@ export const FinancialAccountsScreen: React.FC<{
             <tbody className="divide-y divide-slate-100">
               {activeDetails.rows.map((r) => (
                 <tr key={r.id} className="hover:bg-slate-50">
-                  <td className="py-3 px-4 font-mono-num text-xs text-slate-600">
+                  <td className="py-3 px-4 font-mono-num text-xs text-slate-600 whitespace-nowrap">
                     {r.date}
                   </td>
-                  <td className="py-3 px-4 font-mono-num text-xs text-slate-700">
+                  <td className="py-3 px-4 font-mono-num text-xs text-slate-700 whitespace-nowrap">
                     {r.reference}
                   </td>
-                  <td className="py-3 px-4 text-xs text-slate-600">{r.source}</td>
+                  <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">{r.source}</td>
                   <td className="py-3 px-4 text-slate-900">{r.description}</td>
-                  <td className="py-3 px-4 font-mono-num font-semibold">
+                  <td className="py-3 px-4 font-mono-num font-semibold whitespace-nowrap">
                     <span
                       className={
                         r.kind === 'وارد' ? 'text-emerald-700' : 'text-rose-700'
@@ -136,7 +213,7 @@ export const FinancialAccountsScreen: React.FC<{
                       {r.kind === 'وارد' ? '+' : '−'} {formatEgp(r.amountEgp)}
                     </span>
                   </td>
-                  <td className="py-3 px-4 font-mono-num text-slate-900">
+                  <td className="py-3 px-4 font-mono-num text-slate-900 whitespace-nowrap">
                     {formatEgp(r.runningBalanceEgp)}
                   </td>
                 </tr>
@@ -152,6 +229,95 @@ export const FinancialAccountsScreen: React.FC<{
           </table>
         </div>
       </div>
+
+      {editingAccount && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
+          <form
+            onSubmit={handleSaveAccount}
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
+          >
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              تعديل بيانات ورصيد الحساب المالي
+            </h2>
+            {editError && (
+              <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+                {editError}
+              </div>
+            )}
+            <div className="space-y-3 text-xs">
+              <label className="block space-y-1">
+                <span className="text-slate-600">اسم الحساب</span>
+                <input
+                  type="text"
+                  required
+                  value={editLabel}
+                  onChange={(e) => setEditLabel(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-600">البنك / الجهة</span>
+                <input
+                  type="text"
+                  value={editInstitution}
+                  onChange={(e) => setEditInstitution(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-600">الوصف</span>
+                <input
+                  type="text"
+                  value={editSubtitle}
+                  onChange={(e) => setEditSubtitle(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-600">الرصيد الافتتاحي (ج.م)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  required
+                  value={editOpeningBalance}
+                  onChange={(e) => setEditOpeningBalance(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-700 font-semibold flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-teal-700" />
+                  <span>سبب التعديل (للرقابة) *</span>
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={editReason}
+                  onChange={(e) => setEditReason(e.target.value)}
+                  placeholder="مثال: إدخال الرصيد الافتتاحي المعتمد بمحضر الجرد"
+                  className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                />
+              </label>
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingAccount(null)}
+                className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2.5 bg-teal-700 text-white rounded-lg text-sm font-semibold hover:bg-teal-800"
+              >
+                حفظ التعديل تحت الرقابة
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
@@ -211,22 +377,22 @@ export const OwnerStatementScreen: React.FC<{
     .reverse();
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
             كشف الحساب المجمّع للمالك
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
             تجميع المطالبات والسداد والرصيد المستحق عبر جميع الوحدات المملوكة لمالك واحد.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
           <select
             value={currentId}
             onChange={(e) => onSelectOwner(e.target.value)}
-            className="px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900"
+            className="w-full sm:w-auto px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-sm text-slate-900"
           >
             {owners.map((o) => {
               const count = building.units.filter((u) => u.ownerId === o.id).length;
@@ -258,7 +424,7 @@ export const OwnerStatementScreen: React.FC<{
                 )}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-emerald-600 bg-emerald-50 rounded-lg text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                className="no-print flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-emerald-600 bg-emerald-50 rounded-lg text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
               >
                 <MessageCircle className="w-4 h-4" />
                 <span>مشاركة واتساب</span>
@@ -273,7 +439,7 @@ export const OwnerStatementScreen: React.FC<{
                     'text/csv;charset=utf-8'
                   );
                 }}
-                className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-teal-600 bg-teal-50 rounded-lg text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap shrink-0"
+                className="no-print flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-teal-600 bg-teal-50 rounded-lg text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap shrink-0"
               >
                 <Download className="w-4 h-4" />
                 <span>تصدير CSV</span>
@@ -283,42 +449,46 @@ export const OwnerStatementScreen: React.FC<{
           <button
             type="button"
             onClick={() => window.print()}
-            className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 bg-white rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="no-print flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-slate-200 bg-white rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <Printer className="w-4 h-4" />
-            <span>طباعة الكشف</span>
+            <span>طباعة</span>
           </button>
         </div>
       </div>
 
-      {consolidated && (
+      {!consolidated ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+          لا يوجد ملاك مرتبطون بوحدات في هذه العمارة حالياً.
+        </div>
+      ) : (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs text-slate-500">المالك</div>
-              <div className="font-display text-base font-bold text-slate-900 mt-1">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-slate-500">المالك</div>
+              <div className="font-display text-sm sm:text-base font-bold text-slate-900 mt-1 truncate">
                 {consolidated.owner.name}
               </div>
-              <div className="text-xs text-slate-500 mt-0.5 font-mono-num">
+              <div className="text-[11px] text-slate-500 mt-0.5 font-mono-num">
                 {consolidated.units.length} وحدات مملوكة
               </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs text-slate-500">إجمالي المطالبات</div>
-              <div className="font-mono-num text-xl font-semibold text-slate-900 mt-1">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-slate-500">إجمالي المطالبات</div>
+              <div className="font-mono-num text-base sm:text-xl font-semibold text-slate-900 mt-1 truncate">
                 {formatEgp(consolidated.totalBilledEgp)}
               </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs text-slate-500">إجمالي المسدد</div>
-              <div className="font-mono-num text-xl font-semibold text-emerald-700 mt-1">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-slate-500">إجمالي المسدد</div>
+              <div className="font-mono-num text-base sm:text-xl font-semibold text-emerald-700 mt-1 truncate">
                 {formatEgp(consolidated.totalPaidEgp)}
               </div>
             </div>
-            <div className="bg-white border border-teal-600 rounded-xl p-4">
-              <div className="text-xs text-slate-500">صافي الرصيد المستحق</div>
+            <div className="bg-white border border-teal-600 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-slate-500">صافي الرصيد المستحق</div>
               <div
-                className={`font-mono-num text-xl font-semibold mt-1 ${
+                className={`font-mono-num text-base sm:text-xl font-semibold mt-1 truncate ${
                   consolidated.totalBalanceDueEgp > 0
                     ? 'text-amber-700'
                     : 'text-emerald-700'
@@ -328,19 +498,19 @@ export const OwnerStatementScreen: React.FC<{
               </div>
               {consolidated.advanceCreditsEgp > 0 && (
                 <div className="text-[11px] text-teal-700 mt-0.5 font-mono-num">
-                  دفعات مقدمة (2100): {formatEgp(consolidated.advanceCreditsEgp)} · مستحق إجمالي (1200): {formatEgp(consolidated.grossReceivablesEgp)}
+                  دفعات مقدمة: {formatEgp(consolidated.advanceCreditsEgp)}
                 </div>
               )}
               {consolidated.totalPendingReviewEgp > 0 && (
                 <div className="text-[11px] text-slate-500 mt-0.5 font-mono-num">
-                  طلبات سداد قيد المراجعة: {formatEgp(consolidated.totalPendingReviewEgp)}
+                  قيد المراجعة: {formatEgp(consolidated.totalPendingReviewEgp)}
                 </div>
               )}
             </div>
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 font-display text-sm font-bold text-slate-900">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 font-display text-sm font-bold text-slate-900">
               تفصيل الرصيد حسب كل وحدة
             </div>
             <div className="overflow-x-auto">
@@ -358,22 +528,22 @@ export const OwnerStatementScreen: React.FC<{
                 <tbody className="divide-y divide-slate-100">
                   {consolidated.units.map((u) => (
                     <tr key={u.unit.id} className="hover:bg-slate-50">
-                      <td className="py-3 px-4 font-mono-num font-semibold text-slate-900">
+                      <td className="py-3 px-4 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
                         {u.unit.code}
                       </td>
-                      <td className="py-3 px-4 text-xs text-slate-600">
+                      <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
                         {u.unit.type} · {u.unit.areaSqm} م²
                       </td>
-                      <td className="py-3 px-4 font-mono-num">
+                      <td className="py-3 px-4 font-mono-num whitespace-nowrap">
                         {formatEgp(u.totalBilledEgp)}
                       </td>
-                      <td className="py-3 px-4 font-mono-num text-emerald-700">
+                      <td className="py-3 px-4 font-mono-num text-emerald-700 whitespace-nowrap">
                         {formatEgp(u.totalPaidEgp)}
                       </td>
-                      <td className="py-3 px-4 font-mono-num font-semibold text-amber-700">
+                      <td className="py-3 px-4 font-mono-num font-semibold text-amber-700 whitespace-nowrap">
                         {formatEgp(u.balanceDueEgp)}
                       </td>
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <button
                           type="button"
                           onClick={() => onOpenUnitStatement(u.unit.id)}
@@ -390,7 +560,7 @@ export const OwnerStatementScreen: React.FC<{
           </div>
 
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 font-display text-sm font-bold text-slate-900">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 font-display text-sm font-bold text-slate-900">
               دفتر الحركات المجمّع (مدين / دائن)
             </div>
             <div className="overflow-x-auto">
@@ -408,24 +578,31 @@ export const OwnerStatementScreen: React.FC<{
                 <tbody className="divide-y divide-slate-100">
                   {ledgerWithBalance.map((row) => (
                     <tr key={row.id} className="hover:bg-slate-50">
-                      <td className="py-2.5 px-4 font-mono-num text-xs text-slate-600">
+                      <td className="py-2.5 px-4 font-mono-num text-xs text-slate-600 whitespace-nowrap">
                         {row.date}
                       </td>
-                      <td className="py-2.5 px-4 font-mono-num text-xs font-semibold text-slate-800">
+                      <td className="py-2.5 px-4 font-mono-num text-xs font-semibold text-slate-800 whitespace-nowrap">
                         {row.unitCode}
                       </td>
                       <td className="py-2.5 px-4 text-slate-900">{row.description}</td>
-                      <td className="py-2.5 px-4 font-mono-num text-slate-800">
+                      <td className="py-2.5 px-4 font-mono-num text-slate-800 whitespace-nowrap">
                         {row.debit > 0 ? formatEgp(row.debit) : '—'}
                       </td>
-                      <td className="py-2.5 px-4 font-mono-num text-emerald-700">
+                      <td className="py-2.5 px-4 font-mono-num text-emerald-700 whitespace-nowrap">
                         {row.credit > 0 ? formatEgp(row.credit) : '—'}
                       </td>
-                      <td className="py-2.5 px-4 font-mono-num font-semibold text-slate-900">
+                      <td className="py-2.5 px-4 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
                         {formatEgp(row.runningBalance)}
                       </td>
                     </tr>
                   ))}
+                  {ledgerWithBalance.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-slate-500">
+                        لا توجد مطالبات أو مدفوعات مسجلة لهذا المالك حتى الآن.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -489,22 +666,22 @@ export const UnitStatementScreen: React.FC<{
     .reverse();
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
             كشف حساب الوحدة المستقل
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
             سجل مستقل لكل وحدة يوضح الفواتير الصادرة عليها والمدفوعات المعتمدة.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto">
           <select
             value={currentUnitId}
             onChange={(e) => onSelectUnit(e.target.value)}
-            className="px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm text-slate-900"
+            className="w-full sm:w-auto px-3 py-2.5 bg-white border border-slate-200 rounded-lg text-sm text-slate-900"
           >
             {building.units.map((u) => (
               <option key={u.id} value={u.id}>
@@ -538,7 +715,7 @@ export const UnitStatementScreen: React.FC<{
                 )}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-emerald-600 bg-emerald-50 rounded-lg text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                className="no-print flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-emerald-600 bg-emerald-50 rounded-lg text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
               >
                 <MessageCircle className="w-4 h-4" />
                 <span>مشاركة واتساب</span>
@@ -553,7 +730,7 @@ export const UnitStatementScreen: React.FC<{
                     'text/csv;charset=utf-8'
                   );
                 }}
-                className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-teal-600 bg-teal-50 rounded-lg text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap shrink-0"
+                className="no-print flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-teal-600 bg-teal-50 rounded-lg text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap shrink-0"
               >
                 <Download className="w-4 h-4" />
                 <span>تصدير CSV</span>
@@ -563,7 +740,7 @@ export const UnitStatementScreen: React.FC<{
           <button
             type="button"
             onClick={() => window.print()}
-            className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 bg-white rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            className="no-print flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-slate-200 bg-white rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-50 whitespace-nowrap shrink-0"
           >
             <Printer className="w-4 h-4" />
             <span>طباعة</span>
@@ -571,40 +748,44 @@ export const UnitStatementScreen: React.FC<{
         </div>
       </div>
 
-      {summary && (
+      {!summary ? (
+        <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+          لا توجد وحدات مسجلة في هذه العمارة حالياً.
+        </div>
+      ) : (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs text-slate-500">الوحدة والمالك</div>
-              <div className="font-display text-base font-bold text-slate-900 mt-1">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-slate-500">الوحدة والمالك</div>
+              <div className="font-display text-sm sm:text-base font-bold text-slate-900 mt-1 truncate">
                 {summary.unit.code} · {summary.unit.type}
               </div>
               {summary.owner && (
                 <button
                   type="button"
                   onClick={() => onOpenOwnerStatement(summary.owner!.id)}
-                  className="text-xs text-teal-700 hover:underline mt-0.5"
+                  className="text-xs text-teal-700 hover:underline mt-0.5 truncate max-w-full block text-right"
                 >
                   المالك: {summary.owner.name}
                 </button>
               )}
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs text-slate-500">إجمالي المطالبات</div>
-              <div className="font-mono-num text-xl font-semibold text-slate-900 mt-1">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-slate-500">إجمالي المطالبات</div>
+              <div className="font-mono-num text-base sm:text-xl font-semibold text-slate-900 mt-1 truncate">
                 {formatEgp(summary.totalBilledEgp)}
               </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs text-slate-500">إجمالي المسدد</div>
-              <div className="font-mono-num text-xl font-semibold text-emerald-700 mt-1">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-slate-500">إجمالي المسدد</div>
+              <div className="font-mono-num text-base sm:text-xl font-semibold text-emerald-700 mt-1 truncate">
                 {formatEgp(summary.totalPaidEgp)}
               </div>
             </div>
-            <div className="bg-white border border-teal-600 rounded-xl p-4">
-              <div className="text-xs text-slate-500">المتبقي على الوحدة</div>
+            <div className="bg-white border border-teal-600 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-slate-500">المتبقي على الوحدة</div>
               <div
-                className={`font-mono-num text-xl font-semibold mt-1 ${
+                className={`font-mono-num text-base sm:text-xl font-semibold mt-1 truncate ${
                   summary.balanceDueEgp > 0 ? 'text-amber-700' : 'text-emerald-700'
                 }`}
               >
@@ -612,7 +793,7 @@ export const UnitStatementScreen: React.FC<{
               </div>
               {summary.advanceCreditEgp > 0 && (
                 <div className="text-[11px] text-teal-700 mt-0.5 font-mono-num">
-                  رصيد دائن / دفعة مقدمة (2100): {formatEgp(summary.advanceCreditEgp)}
+                  رصيد دائن: {formatEgp(summary.advanceCreditEgp)}
                 </div>
               )}
             </div>
@@ -620,18 +801,18 @@ export const UnitStatementScreen: React.FC<{
 
           {chargeLedger && (
             <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="font-display text-sm font-bold text-slate-900">
                     حالة تسوية المطالبات (تخصيص FIFO على مستوى كل مطالبة)
                   </div>
                   <div className="text-xs text-slate-500 mt-0.5">
-                    يوضح المسدد والمتبقي لكل مطالبة مستقلة بالإضافة إلى الرصيد المقدم غير المخصص (حساب 2100).
+                    يوضح المسدد والمتبقي لكل مطالبة مستقلة بالإضافة إلى الرصيد المقدم غير المخصص.
                   </div>
                 </div>
                 {chargeLedger.unallocatedAdvanceCreditMinor > 0 && (
                   <div className="text-xs font-mono-num font-semibold text-teal-800 bg-teal-50 border border-teal-200 px-3 py-1 rounded-lg">
-                    رصيد مقدم غير مخصص (2100): {formatEgp(chargeLedger.unallocatedAdvanceCreditEgp)}
+                    رصيد مقدم غير مخصص: {formatEgp(chargeLedger.unallocatedAdvanceCreditEgp)}
                   </div>
                 )}
               </div>
@@ -650,23 +831,23 @@ export const UnitStatementScreen: React.FC<{
                   <tbody className="divide-y divide-slate-100">
                     {chargeLedger.charges.map((row) => (
                       <tr key={row.charge.id} className="hover:bg-slate-50">
-                        <td className="py-2.5 px-4 font-mono-num text-xs text-slate-600">
+                        <td className="py-2.5 px-4 font-mono-num text-xs text-slate-600 whitespace-nowrap">
                           <div>{row.charge.dueDate}</div>
                           <div className="text-slate-400">{row.charge.period}</div>
                         </td>
                         <td className="py-2.5 px-4 text-slate-900 font-medium">
                           {row.charge.title}
                         </td>
-                        <td className="py-2.5 px-4 font-mono-num">
+                        <td className="py-2.5 px-4 font-mono-num whitespace-nowrap">
                           {formatEgp(row.amountEgp)}
                         </td>
-                        <td className="py-2.5 px-4 font-mono-num text-emerald-700">
+                        <td className="py-2.5 px-4 font-mono-num text-emerald-700 whitespace-nowrap">
                           {formatEgp(row.paidEgp)}
                         </td>
-                        <td className="py-2.5 px-4 font-mono-num font-semibold text-amber-700">
+                        <td className="py-2.5 px-4 font-mono-num font-semibold text-amber-700 whitespace-nowrap">
                           {formatEgp(row.remainingEgp)}
                         </td>
-                        <td className="py-2.5 px-4 text-xs font-semibold">
+                        <td className="py-2.5 px-4 text-xs font-semibold whitespace-nowrap">
                           <span
                             className={
                               row.status === 'paid'
@@ -685,6 +866,13 @@ export const UnitStatementScreen: React.FC<{
                         </td>
                       </tr>
                     ))}
+                    {chargeLedger.charges.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center text-slate-500">
+                          لا توجد مطالبات صادرة على هذه الوحدة حتى الآن (الرصيد 0 ج.م).
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -692,7 +880,7 @@ export const UnitStatementScreen: React.FC<{
           )}
 
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-            <div className="px-5 py-3.5 border-b border-slate-200 font-display text-sm font-bold text-slate-900">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-slate-200 font-display text-sm font-bold text-slate-900">
               دفتر حركات الوحدة (مدين / دائن)
             </div>
             <div className="overflow-x-auto">
@@ -710,24 +898,31 @@ export const UnitStatementScreen: React.FC<{
                 <tbody className="divide-y divide-slate-100">
                   {rows.map((r) => (
                     <tr key={r.id} className="hover:bg-slate-50">
-                      <td className="py-2.5 px-4 font-mono-num text-xs text-slate-600">
+                      <td className="py-2.5 px-4 font-mono-num text-xs text-slate-600 whitespace-nowrap">
                         {r.date}
                       </td>
-                      <td className="py-2.5 px-4 font-mono-num text-xs text-slate-500">
+                      <td className="py-2.5 px-4 font-mono-num text-xs text-slate-500 whitespace-nowrap">
                         {r.period}
                       </td>
                       <td className="py-2.5 px-4 text-slate-900">{r.description}</td>
-                      <td className="py-2.5 px-4 font-mono-num">
+                      <td className="py-2.5 px-4 font-mono-num whitespace-nowrap">
                         {r.debit > 0 ? formatEgp(r.debit) : '—'}
                       </td>
-                      <td className="py-2.5 px-4 font-mono-num text-emerald-700">
+                      <td className="py-2.5 px-4 font-mono-num text-emerald-700 whitespace-nowrap">
                         {r.credit > 0 ? formatEgp(r.credit) : '—'}
                       </td>
-                      <td className="py-2.5 px-4 font-mono-num font-semibold text-slate-900">
+                      <td className="py-2.5 px-4 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
                         {formatEgp(r.running)}
                       </td>
                     </tr>
                   ))}
+                  {rows.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-8 text-center text-slate-500">
+                        لا توجد حركات مالية على هذه الوحدة حتى الآن.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>

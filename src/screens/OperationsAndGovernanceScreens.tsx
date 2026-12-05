@@ -1,5 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { Copy, Download, FileSpreadsheet, MessageCircle, Plus, Printer } from 'lucide-react';
+import {
+  Copy,
+  Download,
+  FileSpreadsheet,
+  MessageCircle,
+  Pencil,
+  Plus,
+  Printer,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import {
   buildInviteWhatsAppMessage,
   buildWhatsAppShareUrl,
@@ -11,8 +21,11 @@ import type {
   BuildingData,
   BuildingMembership,
   DemoRole,
+  InventoryItem,
   Invitation,
   MaintenanceTicket,
+  MeetingAgendaItem,
+  Supplier,
 } from '../types';
 import type { ActionOutcome } from '../App';
 import {
@@ -34,17 +47,43 @@ import {
   triggerFileDownload,
 } from '../utils/exporters';
 import { QrVisual } from '../components/QrVisual';
+import { PresidentReasonModal } from '../components/PresidentActionModal';
+import { OversightBoardPanel } from '../components/OversightBoardPanel';
 
 export const MaintenanceScreen: React.FC<{
   building: BuildingData;
+  activeRole: DemoRole;
+  isLiveMode?: boolean;
   onAddTicket: (ticket: Omit<MaintenanceTicket, 'id' | 'ticketCode'>) => void;
   onCycleTicketStatus: (ticketId: string) => void;
-}> = ({ building, onAddTicket, onCycleTicketStatus }) => {
+  onEditTicket?: (ticket: MaintenanceTicket, reason: string) => ActionOutcome;
+  onDeleteTicket?: (ticketId: string, reason: string) => ActionOutcome;
+}> = ({
+  building,
+  activeRole,
+  isLiveMode = false,
+  onAddTicket,
+  onCycleTicketStatus,
+  onEditTicket,
+  onDeleteTicket,
+}) => {
+  const isPresident = activeRole === 'رئيس اتحاد الملاك';
   const [title, setTitle] = useState('');
   const [area, setArea] = useState('المصاعد');
   const [priority, setPriority] = useState<MaintenanceTicket['priority']>('متوسطة');
-  const [estimatedCostEgp, setEstimatedCostEgp] = useState(800);
+  const [estimatedCostEgp, setEstimatedCostEgp] = useState(0);
   const [showForm, setShowForm] = useState(false);
+
+  const [editingTicket, setEditingTicket] = useState<MaintenanceTicket | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editArea, setEditArea] = useState('');
+  const [editPriority, setEditPriority] = useState<MaintenanceTicket['priority']>('متوسطة');
+  const [editStatus, setEditStatus] = useState<MaintenanceTicket['status']>('مفتوحة');
+  const [editCost, setEditCost] = useState('0');
+  const [editReason, setEditReason] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [deletingTicket, setDeletingTicket] = useState<MaintenanceTicket | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -54,39 +93,87 @@ export const MaintenanceScreen: React.FC<{
       area,
       priority,
       status: 'مفتوحة',
-      reportedBy: 'مستخدم المعاينة التجريبي',
+      reportedBy: isLiveMode ? activeRole : 'مستخدم المعاينة التجريبي',
       createdAt: getTodayIsoDate(),
       estimatedCostEgp: Math.max(0, Number(estimatedCostEgp) || 0),
     });
     setTitle('');
+    setEstimatedCostEgp(0);
     setShowForm(false);
   };
 
+  const openEdit = (t: MaintenanceTicket) => {
+    setEditingTicket(t);
+    setEditTitle(t.title);
+    setEditArea(t.area);
+    setEditPriority(t.priority);
+    setEditStatus(t.status);
+    setEditCost(String(t.estimatedCostEgp));
+    setEditReason('');
+    setEditError(null);
+  };
+
+  const handleSaveEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingTicket || !onEditTicket) return;
+    setEditError(null);
+    if (editReason.trim().length < 3) {
+      setEditError('يرجى كتابة سبب التعديل (3 أحرف على الأقل) لرقابة مجلس الإدارة.');
+      return;
+    }
+    const res = onEditTicket(
+      {
+        ...editingTicket,
+        title: editTitle.trim(),
+        area: editArea.trim() || 'عام',
+        priority: editPriority,
+        status: editStatus,
+        estimatedCostEgp: Math.max(0, Number(editCost) || 0),
+      },
+      editReason.trim()
+    );
+    if (!res.ok) {
+      setEditError(res.error ?? 'تعذر تعديل البلاغ.');
+      return;
+    }
+    setEditingTicket(null);
+    setNotice('تم تعديل بلاغ الصيانة وتسجيل التعديل في سجل الرقابة.');
+  };
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
             طلبات الصيانة والشكاوى
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            تسجيل البلاغات وتحديث حالتها محلياً بين مفتوحة وقيد التنفيذ ومغلقة.
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
+            تسجيل البلاغات ومتابعة حالتها بين مفتوحة وقيد التنفيذ ومغلقة.
           </p>
         </div>
         <button
           type="button"
           onClick={() => setShowForm((v) => !v)}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
+          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
           <span>فتح بلاغ صيانة</span>
         </button>
       </div>
 
+      {notice && (
+        <div className="px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center justify-between gap-3">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="font-semibold hover:underline">
+            إخفاء
+          </button>
+        </div>
+      )}
+
       {showForm && (
         <form
           onSubmit={handleSubmit}
-          className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+          className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <label className="sm:col-span-2 space-y-1">
@@ -97,7 +184,7 @@ export const MaintenanceScreen: React.FC<{
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="مثال: ضعف ضغط المياه بالدور الخامس"
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
               />
             </label>
             <label className="space-y-1">
@@ -106,7 +193,7 @@ export const MaintenanceScreen: React.FC<{
                 type="text"
                 value={area}
                 onChange={(e) => setArea(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
               />
             </label>
             <label className="space-y-1">
@@ -116,7 +203,7 @@ export const MaintenanceScreen: React.FC<{
                 onChange={(e) =>
                   setPriority(e.target.value as MaintenanceTicket['priority'])
                 }
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white"
+                className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
               >
                 <option value="عاجلة">عاجلة</option>
                 <option value="متوسطة">متوسطة</option>
@@ -130,21 +217,21 @@ export const MaintenanceScreen: React.FC<{
                 min={0}
                 value={estimatedCostEgp}
                 onChange={(e) => setEstimatedCostEgp(Number(e.target.value))}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
+                className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
               />
             </label>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="submit"
-              className="px-4 py-2 bg-teal-700 text-white text-xs font-semibold rounded-lg"
+              className="px-4 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg"
             >
               إضافة البلاغ
             </button>
             <button
               type="button"
               onClick={() => setShowForm(false)}
-              className="px-4 py-2 border border-slate-200 text-slate-700 text-xs font-medium rounded-lg"
+              className="px-4 py-2.5 border border-slate-200 text-slate-700 text-xs font-medium rounded-lg"
             >
               إلغاء
             </button>
@@ -156,9 +243,9 @@ export const MaintenanceScreen: React.FC<{
         {building.tickets.map((t) => (
           <div
             key={t.id}
-            className="p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4"
+            className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
           >
-            <div className="space-y-1">
+            <div className="space-y-1 min-w-0">
               <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
                 <span className="font-mono-num font-semibold text-slate-800">
                   {t.ticketCode}
@@ -170,14 +257,14 @@ export const MaintenanceScreen: React.FC<{
                 <span aria-hidden="true">·</span>
                 <span className="font-mono-num">{t.createdAt}</span>
               </div>
-              <div className="text-sm font-semibold text-slate-900">{t.title}</div>
+              <div className="text-sm font-semibold text-slate-900 break-words">{t.title}</div>
               <div className="text-xs text-slate-500 font-mono-num">
                 التكلفة التقديرية: {formatEgp(t.estimatedCostEgp)} · الأولوية:{' '}
                 {t.priority}
               </div>
             </div>
 
-            <div className="flex items-center gap-3 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
               <span
                 className={`text-xs font-semibold ${
                   t.status === 'مغلقة'
@@ -196,39 +283,361 @@ export const MaintenanceScreen: React.FC<{
               >
                 تغيير الحالة
               </button>
+              {isPresident && onEditTicket && (
+                <button
+                  type="button"
+                  onClick={() => openEdit(t)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-teal-50 border border-teal-200 text-teal-800 rounded-lg text-xs font-medium"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  <span>تعديل</span>
+                </button>
+              )}
+              {isPresident && onDeleteTicket && (
+                <button
+                  type="button"
+                  onClick={() => setDeletingTicket(t)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs font-medium"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>حذف</span>
+                </button>
+              )}
             </div>
           </div>
         ))}
+        {building.tickets.length === 0 && (
+          <div className="p-8 text-center text-sm text-slate-500">
+            لا توجد بلاغات صيانة مسجلة حالياً.
+          </div>
+        )}
       </div>
+
+      {editingTicket && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
+          <form
+            onSubmit={handleSaveEdit}
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
+          >
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              تعديل بلاغ الصيانة ({editingTicket.ticketCode})
+            </h2>
+            {editError && (
+              <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+                {editError}
+              </div>
+            )}
+            <div className="space-y-3 text-xs">
+              <label className="block space-y-1">
+                <span className="text-slate-600">الوصف</span>
+                <input
+                  type="text"
+                  required
+                  value={editTitle}
+                  onChange={(e) => setEditTitle(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-slate-600">المنطقة</span>
+                  <input
+                    type="text"
+                    value={editArea}
+                    onChange={(e) => setEditArea(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-600">التكلفة التقديرية (ج.م)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={editCost}
+                    onChange={(e) => setEditCost(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-slate-600">الأولوية</span>
+                  <select
+                    value={editPriority}
+                    onChange={(e) =>
+                      setEditPriority(e.target.value as MaintenanceTicket['priority'])
+                    }
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
+                  >
+                    <option value="عاجلة">عاجلة</option>
+                    <option value="متوسطة">متوسطة</option>
+                    <option value="عادية">عادية</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-600">الحالة</span>
+                  <select
+                    value={editStatus}
+                    onChange={(e) =>
+                      setEditStatus(e.target.value as MaintenanceTicket['status'])
+                    }
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
+                  >
+                    <option value="مفتوحة">مفتوحة</option>
+                    <option value="قيد التنفيذ">قيد التنفيذ</option>
+                    <option value="مغلقة">مغلقة</option>
+                  </select>
+                </label>
+              </div>
+              <label className="block space-y-1">
+                <span className="text-slate-700 font-semibold flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-teal-700" />
+                  <span>سبب التعديل (للرقابة) *</span>
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={editReason}
+                  onChange={(e) => setEditReason(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                />
+              </label>
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingTicket(null)}
+                className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2.5 bg-teal-700 text-white rounded-lg text-sm font-semibold"
+              >
+                حفظ التعديل
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {deletingTicket && onDeleteTicket && (
+        <PresidentReasonModal
+          title={`حذف البلاغ (${deletingTicket.ticketCode})`}
+          description="سيتم حذف بلاغ الصيانة وتوثيق النسخة الأصلية في سجل رقابة أمين الصندوق وعضو مجلس الإدارة."
+          confirmLabel="تأكيد الحذف تحت الرقابة"
+          variant="danger"
+          onCancel={() => setDeletingTicket(null)}
+          onConfirm={(reason) => {
+            const res = onDeleteTicket(deletingTicket.id, reason);
+            if (!res.ok) return res.error ?? 'تعذر حذف البلاغ.';
+            setNotice(`تم حذف البلاغ ${deletingTicket.ticketCode} وتسجيل الإجراء في سجل الرقابة.`);
+            setDeletingTicket(null);
+            return null;
+          }}
+        />
+      )}
     </div>
   );
 };
 
 export const SuppliersInventoryScreen: React.FC<{
   building: BuildingData;
+  activeRole: DemoRole;
   onAdjustInventory: (itemId: string, delta: number) => void;
-}> = ({ building, onAdjustInventory }) => {
+  onUpsertSupplier?: (
+    supplier: Omit<Supplier, 'id'> & { id?: string },
+    reason?: string
+  ) => ActionOutcome;
+  onDeleteSupplier?: (supplierId: string, reason: string) => ActionOutcome;
+  onUpsertInventory?: (
+    item: Omit<InventoryItem, 'id'> & { id?: string },
+    reason?: string
+  ) => ActionOutcome;
+  onDeleteInventory?: (itemId: string, reason: string) => ActionOutcome;
+}> = ({
+  building,
+  activeRole,
+  onAdjustInventory,
+  onUpsertSupplier,
+  onDeleteSupplier,
+  onUpsertInventory,
+  onDeleteInventory,
+}) => {
+  const isPresident = activeRole === 'رئيس اتحاد الملاك';
+  const [notice, setNotice] = useState<string | null>(null);
+
+  // Supplier modal state
+  const [supplierModalOpen, setSupplierModalOpen] = useState(false);
+  const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
+  const [supName, setSupName] = useState('');
+  const [supService, setSupService] = useState('');
+  const [supPhone, setSupPhone] = useState('');
+  const [supContract, setSupContract] = useState<Supplier['contractType']>('عقد شهري');
+  const [supRetainer, setSupRetainer] = useState('0');
+  const [supStatus, setSupStatus] = useState<Supplier['status']>('نشط');
+  const [supReason, setSupReason] = useState('');
+  const [supError, setSupError] = useState<string | null>(null);
+  const [deletingSupplier, setDeletingSupplier] = useState<Supplier | null>(null);
+
+  // Inventory modal state
+  const [invModalOpen, setInvModalOpen] = useState(false);
+  const [editingInv, setEditingInv] = useState<InventoryItem | null>(null);
+  const [invName, setInvName] = useState('');
+  const [invCategory, setInvCategory] = useState('مستلزمات صيانة');
+  const [invQty, setInvQty] = useState('1');
+  const [invMin, setInvMin] = useState('1');
+  const [invUnitLabel, setInvUnitLabel] = useState('قطعة');
+  const [invLocation, setInvLocation] = useState('غرفة المخزن');
+  const [invReason, setInvReason] = useState('');
+  const [invError, setInvError] = useState<string | null>(null);
+  const [deletingInv, setDeletingInv] = useState<InventoryItem | null>(null);
+
+  const openSupplierModal = (s?: Supplier) => {
+    setSupError(null);
+    setSupReason('');
+    if (s) {
+      setEditingSupplier(s);
+      setSupName(s.name);
+      setSupService(s.service);
+      setSupPhone(s.phone);
+      setSupContract(s.contractType);
+      setSupRetainer(String(s.monthlyRetainerEgp));
+      setSupStatus(s.status);
+    } else {
+      setEditingSupplier(null);
+      setSupName('');
+      setSupService('');
+      setSupPhone('');
+      setSupContract('عقد شهري');
+      setSupRetainer('0');
+      setSupStatus('نشط');
+    }
+    setSupplierModalOpen(true);
+  };
+
+  const handleSaveSupplier = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpsertSupplier) return;
+    setSupError(null);
+    if (editingSupplier && isPresident && supReason.trim().length < 3) {
+      setSupError('يرجى كتابة سبب التعديل لرقابة أمين الصندوق ومجلس الإدارة.');
+      return;
+    }
+    const res = onUpsertSupplier(
+      {
+        id: editingSupplier?.id,
+        name: supName.trim(),
+        service: supService.trim() || 'خدمات عامة',
+        phone: supPhone.trim() || '—',
+        contractType: supContract,
+        monthlyRetainerEgp: Math.max(0, Number(supRetainer) || 0),
+        status: supStatus,
+      },
+      supReason.trim() || undefined
+    );
+    if (!res.ok) {
+      setSupError(res.error ?? 'تعذر حفظ المورد.');
+      return;
+    }
+    setSupplierModalOpen(false);
+    setNotice(editingSupplier ? 'تم تحديث المورد وتسجيل الإجراء في سجل الرقابة.' : 'تمت إضافة المورد بنجاح.');
+  };
+
+  const openInvModal = (item?: InventoryItem) => {
+    setInvError(null);
+    setInvReason('');
+    if (item) {
+      setEditingInv(item);
+      setInvName(item.name);
+      setInvCategory(item.category);
+      setInvQty(String(item.quantity));
+      setInvMin(String(item.minThreshold));
+      setInvUnitLabel(item.unitLabel);
+      setInvLocation(item.location);
+    } else {
+      setEditingInv(null);
+      setInvName('');
+      setInvCategory('مستلزمات صيانة');
+      setInvQty('1');
+      setInvMin('1');
+      setInvUnitLabel('قطعة');
+      setInvLocation('غرفة المخزن');
+    }
+    setInvModalOpen(true);
+  };
+
+  const handleSaveInv = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpsertInventory) return;
+    setInvError(null);
+    if (editingInv && isPresident && invReason.trim().length < 3) {
+      setInvError('يرجى كتابة سبب التعديل لرقابة أمين الصندوق ومجلس الإدارة.');
+      return;
+    }
+    const res = onUpsertInventory(
+      {
+        id: editingInv?.id,
+        name: invName.trim(),
+        category: invCategory.trim() || 'عام',
+        quantity: Math.max(0, Number(invQty) || 0),
+        minThreshold: Math.max(0, Number(invMin) || 0),
+        unitLabel: invUnitLabel.trim() || 'وحدة',
+        location: invLocation.trim() || 'المخزن',
+      },
+      invReason.trim() || undefined
+    );
+    if (!res.ok) {
+      setInvError(res.error ?? 'تعذر حفظ صنف المخزون.');
+      return;
+    }
+    setInvModalOpen(false);
+    setNotice(editingInv ? 'تم تحديث صنف المخزون وتسجيل الإجراء في سجل الرقابة.' : 'تمت إضافة صنف المخزون بنجاح.');
+  };
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       <div>
         <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
           الموردون والمخزون التشغيلي
         </h1>
-        <p className="text-sm text-slate-600 mt-1">
+        <p className="text-xs sm:text-sm text-slate-600 mt-1">
           متابعة عقود الصيانة والخدمات مع التحكم الفوري في كميات المخزون.
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      {notice && (
+        <div className="px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center justify-between gap-3">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="font-semibold hover:underline">
+            إخفاء
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 sm:gap-6">
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 font-display text-base font-bold text-slate-900">
-            سجل الموردين وعقود الخدمة
+          <div className="px-4 sm:px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-bold text-slate-900">
+              سجل الموردين وعقود الخدمة
+            </h2>
+            {onUpsertSupplier && (
+              <button
+                type="button"
+                onClick={() => openSupplierModal()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>إضافة مورد</span>
+              </button>
+            )}
           </div>
           <div className="divide-y divide-slate-100">
             {building.suppliers.map((s) => (
-              <div key={s.id} className="p-4 flex items-start justify-between gap-3">
-                <div>
-                  <div className="text-sm font-semibold text-slate-900">
+              <div key={s.id} className="p-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-slate-900 break-words">
                     {s.name}
                   </div>
                   <div className="text-xs text-slate-600 mt-0.5">{s.service}</div>
@@ -236,24 +645,61 @@ export const SuppliersInventoryScreen: React.FC<{
                     {s.phone} · {s.contractType}
                   </div>
                 </div>
-                <div className="text-left shrink-0">
-                  <div className="font-mono-num text-sm font-semibold text-slate-900">
-                    {s.monthlyRetainerEgp > 0
-                      ? `${formatEgp(s.monthlyRetainerEgp)} / شهر`
-                      : 'حسب الاستدعاء'}
+                <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
+                  <div className="text-left">
+                    <div className="font-mono-num text-sm font-semibold text-slate-900">
+                      {s.monthlyRetainerEgp > 0
+                        ? `${formatEgp(s.monthlyRetainerEgp)} / شهر`
+                        : 'حسب الاستدعاء'}
+                    </div>
+                    <div className="text-xs text-emerald-700 font-medium mt-0.5">
+                      {s.status}
+                    </div>
                   </div>
-                  <div className="text-xs text-emerald-700 font-medium mt-0.5">
-                    {s.status}
-                  </div>
+                  {isPresident && onUpsertSupplier && onDeleteSupplier && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openSupplierModal(s)}
+                        className="text-xs font-medium text-teal-700 hover:underline"
+                      >
+                        تعديل
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeletingSupplier(s)}
+                        className="text-xs font-medium text-rose-700 hover:underline"
+                      >
+                        حذف
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             ))}
+            {building.suppliers.length === 0 && (
+              <div className="p-8 text-center text-sm text-slate-500">
+                لا يوجد موردون مسجلون حالياً.
+              </div>
+            )}
           </div>
         </div>
 
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 font-display text-base font-bold text-slate-900">
-            جرد المخزون والمستلزمات
+          <div className="px-4 sm:px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+            <h2 className="font-display text-base font-bold text-slate-900">
+              جرد المخزون والمستلزمات
+            </h2>
+            {onUpsertInventory && (
+              <button
+                type="button"
+                onClick={() => openInvModal()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>إضافة صنف</span>
+              </button>
+            )}
           </div>
           <div className="divide-y divide-slate-100">
             {building.inventory.map((inv) => {
@@ -261,10 +707,10 @@ export const SuppliersInventoryScreen: React.FC<{
               return (
                 <div
                   key={inv.id}
-                  className="p-4 flex items-center justify-between gap-3"
+                  className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
-                  <div>
-                    <div className="text-sm font-semibold text-slate-900">
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-slate-900 break-words">
                       {inv.name}
                     </div>
                     <div className="text-xs text-slate-500 mt-0.5">
@@ -277,49 +723,427 @@ export const SuppliersInventoryScreen: React.FC<{
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onAdjustInventory(inv.id, -1)}
-                      className="w-8 h-8 border border-slate-200 rounded-md text-slate-700 hover:bg-slate-50 font-mono-num"
-                    >
-                      −
-                    </button>
-                    <span className="min-w-16 text-center font-mono-num text-sm font-semibold text-slate-900">
-                      {inv.quantity} {inv.unitLabel}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => onAdjustInventory(inv.id, 1)}
-                      className="w-8 h-8 border border-slate-200 rounded-md text-slate-700 hover:bg-slate-50 font-mono-num"
-                    >
-                      +
-                    </button>
+                  <div className="flex flex-wrap items-center justify-between sm:justify-end gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onAdjustInventory(inv.id, -1)}
+                        className="w-9 h-9 border border-slate-200 rounded-md text-slate-700 hover:bg-slate-50 font-mono-num"
+                      >
+                        −
+                      </button>
+                      <span className="min-w-16 text-center font-mono-num text-sm font-semibold text-slate-900">
+                        {inv.quantity} {inv.unitLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onAdjustInventory(inv.id, 1)}
+                        className="w-9 h-9 border border-slate-200 rounded-md text-slate-700 hover:bg-slate-50 font-mono-num"
+                      >
+                        +
+                      </button>
+                    </div>
+                    {isPresident && onUpsertInventory && onDeleteInventory && (
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openInvModal(inv)}
+                          className="text-xs font-medium text-teal-700 hover:underline"
+                        >
+                          تعديل
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeletingInv(inv)}
+                          className="text-xs font-medium text-rose-700 hover:underline"
+                        >
+                          حذف
+                        </button>
+                      </div>
+                    )}
                   </div>
                 </div>
               );
             })}
+            {building.inventory.length === 0 && (
+              <div className="p-8 text-center text-sm text-slate-500">
+                لا توجد أصناف مخزون مسجلة حالياً.
+              </div>
+            )}
           </div>
         </div>
       </div>
+
+      {/* Supplier Add/Edit Modal */}
+      {supplierModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
+          <form
+            onSubmit={handleSaveSupplier}
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
+          >
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              {editingSupplier ? 'تعديل بيانات المورد' : 'إضافة مورد جديد'}
+            </h2>
+            {supError && (
+              <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+                {supError}
+              </div>
+            )}
+            <div className="space-y-3 text-xs">
+              <label className="block space-y-1">
+                <span className="text-slate-600">اسم المورد / الشركة</span>
+                <input
+                  type="text"
+                  required
+                  value={supName}
+                  onChange={(e) => setSupName(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-600">الخدمة</span>
+                <input
+                  type="text"
+                  required
+                  value={supService}
+                  onChange={(e) => setSupService(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-slate-600">الهاتف</span>
+                  <input
+                    type="text"
+                    value={supPhone}
+                    onChange={(e) => setSupPhone(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-600">نوع التعاقد</span>
+                  <select
+                    value={supContract}
+                    onChange={(e) => setSupContract(e.target.value as Supplier['contractType'])}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
+                  >
+                    <option value="عقد شهري">عقد شهري</option>
+                    <option value="عقد سنوي">عقد سنوي</option>
+                    <option value="حسب الطلب">حسب الطلب</option>
+                  </select>
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-slate-600">القيمة الشهرية (ج.م)</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={supRetainer}
+                    onChange={(e) => setSupRetainer(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-600">الحالة</span>
+                  <select
+                    value={supStatus}
+                    onChange={(e) => setSupStatus(e.target.value as Supplier['status'])}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
+                  >
+                    <option value="نشط">نشط</option>
+                    <option value="قيد التجديد">قيد التجديد</option>
+                  </select>
+                </label>
+              </div>
+              {editingSupplier && isPresident && (
+                <label className="block space-y-1">
+                  <span className="text-slate-700 font-semibold flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-teal-700" />
+                    <span>سبب التعديل (للرقابة) *</span>
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={supReason}
+                    onChange={(e) => setSupReason(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                  />
+                </label>
+              )}
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setSupplierModalOpen(false)}
+                className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2.5 bg-teal-700 text-white rounded-lg text-sm font-semibold"
+              >
+                حفظ
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Inventory Add/Edit Modal */}
+      {invModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
+          <form
+            onSubmit={handleSaveInv}
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
+          >
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              {editingInv ? 'تعديل صنف مخزون' : 'إضافة صنف مخزون'}
+            </h2>
+            {invError && (
+              <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+                {invError}
+              </div>
+            )}
+            <div className="space-y-3 text-xs">
+              <label className="block space-y-1">
+                <span className="text-slate-600">اسم الصنف</span>
+                <input
+                  type="text"
+                  required
+                  value={invName}
+                  onChange={(e) => setInvName(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-slate-600">التصنيف</span>
+                  <input
+                    type="text"
+                    value={invCategory}
+                    onChange={(e) => setInvCategory(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-600">الموقع</span>
+                  <input
+                    type="text"
+                    value={invLocation}
+                    onChange={(e) => setInvLocation(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <label className="space-y-1">
+                  <span className="text-slate-600">الكمية</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={invQty}
+                    onChange={(e) => setInvQty(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-600">الحد الأدنى</span>
+                  <input
+                    type="number"
+                    min={0}
+                    value={invMin}
+                    onChange={(e) => setInvMin(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-600">الوحدة</span>
+                  <input
+                    type="text"
+                    value={invUnitLabel}
+                    onChange={(e) => setInvUnitLabel(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                  />
+                </label>
+              </div>
+              {editingInv && isPresident && (
+                <label className="block space-y-1">
+                  <span className="text-slate-700 font-semibold flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-teal-700" />
+                    <span>سبب التعديل (للرقابة) *</span>
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={invReason}
+                    onChange={(e) => setInvReason(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                  />
+                </label>
+              )}
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setInvModalOpen(false)}
+                className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2.5 bg-teal-700 text-white rounded-lg text-sm font-semibold"
+              >
+                حفظ
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {deletingSupplier && onDeleteSupplier && (
+        <PresidentReasonModal
+          title={`حذف المورد: ${deletingSupplier.name}`}
+          description="سيتم حذف المورد وتوثيق النسخة الأصلية في سجل رقابة أمين الصندوق وعضو مجلس الإدارة."
+          confirmLabel="تأكيد الحذف تحت الرقابة"
+          variant="danger"
+          onCancel={() => setDeletingSupplier(null)}
+          onConfirm={(reason) => {
+            const res = onDeleteSupplier(deletingSupplier.id, reason);
+            if (!res.ok) return res.error ?? 'تعذر حذف المورد.';
+            setNotice(`تم حذف المورد ${deletingSupplier.name} وتسجيل الإجراء في سجل الرقابة.`);
+            setDeletingSupplier(null);
+            return null;
+          }}
+        />
+      )}
+
+      {deletingInv && onDeleteInventory && (
+        <PresidentReasonModal
+          title={`حذف الصنف: ${deletingInv.name}`}
+          description="سيتم حذف الصنف من المخزون وتوثيق النسخة الأصلية في سجل رقابة أمين الصندوق وعضو مجلس الإدارة."
+          confirmLabel="تأكيد الحذف تحت الرقابة"
+          variant="danger"
+          onCancel={() => setDeletingInv(null)}
+          onConfirm={(reason) => {
+            const res = onDeleteInventory(deletingInv.id, reason);
+            if (!res.ok) return res.error ?? 'تعذر حذف الصنف.';
+            setNotice(`تم حذف الصنف ${deletingInv.name} وتسجيل الإجراء في سجل الرقابة.`);
+            setDeletingInv(null);
+            return null;
+          }}
+        />
+      )}
     </div>
   );
 };
 
 export const MeetingsVotingScreen: React.FC<{
   building: BuildingData;
+  activeRole: DemoRole;
   onCastVote: (meetingId: string, vote: 'yes' | 'no' | 'abstain') => void;
-}> = ({ building, onCastVote }) => {
+  onUpsertMeeting?: (
+    meeting: Omit<MeetingAgendaItem, 'id' | 'votesYes' | 'votesNo' | 'votesAbstain'> & {
+      id?: string;
+    },
+    reason?: string
+  ) => ActionOutcome;
+  onDeleteMeeting?: (meetingId: string, reason: string) => ActionOutcome;
+}> = ({ building, activeRole, onCastVote, onUpsertMeeting, onDeleteMeeting }) => {
+  const isPresident = activeRole === 'رئيس اتحاد الملاك';
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<MeetingAgendaItem | null>(null);
+  const [meetingTitle, setMeetingTitle] = useState('الجمعية العمومية');
+  const [meetingDate, setMeetingDate] = useState(getTodayIsoDate());
+  const [motionTitle, setMotionTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [status, setStatus] = useState<MeetingAgendaItem['status']>('التصويت مفتوح');
+  const [reason, setReason] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<MeetingAgendaItem | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  const openModal = (m?: MeetingAgendaItem) => {
+    setError(null);
+    setReason('');
+    if (m) {
+      setEditing(m);
+      setMeetingTitle(m.meetingTitle);
+      setMeetingDate(m.meetingDate);
+      setMotionTitle(m.motionTitle);
+      setDescription(m.description);
+      setStatus(m.status);
+    } else {
+      setEditing(null);
+      setMeetingTitle('اجتماع الجمعية العمومية');
+      setMeetingDate(getTodayIsoDate());
+      setMotionTitle('');
+      setDescription('');
+      setStatus('التصويت مفتوح');
+    }
+    setModalOpen(true);
+  };
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpsertMeeting) return;
+    setError(null);
+    if (editing && isPresident && reason.trim().length < 3) {
+      setError('يرجى كتابة سبب التعديل لرقابة أمين الصندوق وعضو مجلس الإدارة.');
+      return;
+    }
+    const res = onUpsertMeeting(
+      {
+        id: editing?.id,
+        meetingTitle: meetingTitle.trim() || 'الجمعية العمومية',
+        meetingDate,
+        motionTitle: motionTitle.trim(),
+        description: description.trim(),
+        status,
+      },
+      reason.trim() || undefined
+    );
+    if (!res.ok) {
+      setError(res.error ?? 'تعذر حفظ القرار.');
+      return;
+    }
+    setModalOpen(false);
+    setNotice(editing ? 'تم تعديل القرار وتسجيل الإجراء في سجل الرقابة.' : 'تم طرح القرار للتصويت بنجاح.');
+  };
+
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
-          الجمعية العمومية والتصويت
-        </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          استطلاع قرارات الملاك ومحاكاة التصويت المحلي داخل الجلسة الحالية.
-        </p>
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+            الجمعية العمومية والتصويت
+          </h1>
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
+            طرح قرارات الملاك واستطلاع التصويت عليها بشفافية كاملة.
+          </p>
+        </div>
+        {onUpsertMeeting && (
+          <button
+            type="button"
+            onClick={() => openModal()}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>طرح قرار للتصويت</span>
+          </button>
+        )}
       </div>
+
+      {notice && (
+        <div className="px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center justify-between gap-3">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="font-semibold hover:underline">
+            إخفاء
+          </button>
+        </div>
+      )}
 
       <div className="space-y-4">
         {building.meetings.map((m) => {
@@ -328,25 +1152,47 @@ export const MeetingsVotingScreen: React.FC<{
           return (
             <div
               key={m.id}
-              className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+              className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
             >
-              <div className="flex flex-wrap items-start justify-between gap-3">
-                <div>
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div className="min-w-0">
                   <div className="text-xs text-slate-500 font-mono-num">
                     {m.meetingTitle} · {m.meetingDate}
                   </div>
-                  <h2 className="font-display text-base font-bold text-slate-900 mt-1">
+                  <h2 className="font-display text-base font-bold text-slate-900 mt-1 break-words">
                     {m.motionTitle}
                   </h2>
-                  <p className="text-sm text-slate-600 mt-1">{m.description}</p>
+                  <p className="text-xs sm:text-sm text-slate-600 mt-1">{m.description}</p>
                 </div>
-                <span className="text-xs font-semibold text-teal-700 whitespace-nowrap shrink-0">
-                  {m.status}
-                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="text-xs font-semibold text-teal-700 whitespace-nowrap">
+                    {m.status}
+                  </span>
+                  {isPresident && onUpsertMeeting && (
+                    <button
+                      type="button"
+                      onClick={() => openModal(m)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-teal-50 border border-teal-200 text-teal-800 rounded-lg text-xs font-medium"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span>تعديل</span>
+                    </button>
+                  )}
+                  {isPresident && onDeleteMeeting && (
+                    <button
+                      type="button"
+                      onClick={() => setDeleting(m)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs font-medium"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>حذف</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs text-slate-600 font-mono-num">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 font-mono-num">
                   <span>
                     موافق: {m.votesYes} ({yesPct}%) · رافض: {m.votesNo} · ممتنع:{' '}
                     {m.votesAbstain}
@@ -361,7 +1207,7 @@ export const MeetingsVotingScreen: React.FC<{
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 pt-1">
+              <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-center gap-2 pt-1">
                 {(
                   [
                     { key: 'yes', label: 'أوافق على القرار' },
@@ -375,7 +1221,7 @@ export const MeetingsVotingScreen: React.FC<{
                       key={opt.key}
                       type="button"
                       onClick={() => onCastVote(m.id, opt.key)}
-                      className={`px-3.5 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                      className={`px-3.5 py-2.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
                         chosen
                           ? 'bg-teal-700 border-teal-700 text-white'
                           : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
@@ -389,15 +1235,145 @@ export const MeetingsVotingScreen: React.FC<{
             </div>
           );
         })}
+        {building.meetings.length === 0 && (
+          <div className="bg-white border border-slate-200 rounded-xl p-8 text-center text-sm text-slate-500">
+            لا توجد قرارات أو اجتماعات مطروحة للتصويت حالياً.
+          </div>
+        )}
       </div>
+
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
+          <form
+            onSubmit={handleSave}
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
+          >
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              {editing ? 'تعديل القرار' : 'طرح قرار جديد للتصويت'}
+            </h2>
+            {error && (
+              <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+                {error}
+              </div>
+            )}
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-slate-600">عنوان الاجتماع</span>
+                  <input
+                    type="text"
+                    required
+                    value={meetingTitle}
+                    onChange={(e) => setMeetingTitle(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-600">التاريخ</span>
+                  <input
+                    type="date"
+                    required
+                    value={meetingDate}
+                    onChange={(e) => setMeetingDate(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  />
+                </label>
+              </div>
+              <label className="block space-y-1">
+                <span className="text-slate-600">عنوان القرار / البند</span>
+                <input
+                  type="text"
+                  required
+                  value={motionTitle}
+                  onChange={(e) => setMotionTitle(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-600">التفاصيل</span>
+                <textarea
+                  rows={3}
+                  required
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-600">الحالة</span>
+                <select
+                  value={status}
+                  onChange={(e) => setStatus(e.target.value as MeetingAgendaItem['status'])}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
+                >
+                  <option value="التصويت مفتوح">التصويت مفتوح</option>
+                  <option value="معتمد">معتمد</option>
+                  <option value="مرفوض">مرفوض</option>
+                </select>
+              </label>
+              {editing && isPresident && (
+                <label className="block space-y-1">
+                  <span className="text-slate-700 font-semibold flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-teal-700" />
+                    <span>سبب التعديل (للرقابة) *</span>
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={reason}
+                    onChange={(e) => setReason(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                  />
+                </label>
+              )}
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2.5 bg-teal-700 text-white rounded-lg text-sm font-semibold"
+              >
+                حفظ
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {deleting && onDeleteMeeting && (
+        <PresidentReasonModal
+          title={`حذف القرار: ${deleting.motionTitle}`}
+          description="سيتم حذف البند من سجل الجمعية العمومية وتوثيق النسخة الأصلية لرقابة أمين الصندوق وعضو مجلس الإدارة."
+          confirmLabel="تأكيد الحذف تحت الرقابة"
+          variant="danger"
+          onCancel={() => setDeleting(null)}
+          onConfirm={(delReason) => {
+            const res = onDeleteMeeting(deleting.id, delReason);
+            if (!res.ok) return res.error ?? 'تعذر حذف القرار.';
+            setNotice('تم حذف القرار وتسجيل الإجراء في سجل الرقابة.');
+            setDeleting(null);
+            return null;
+          }}
+        />
+      )}
     </div>
   );
 };
 
 export const InvitationsQrScreen: React.FC<{
   building: BuildingData;
+  activeRole: DemoRole;
+  isLiveMode?: boolean;
   onAddInvitation: (inv: Omit<Invitation, 'id' | 'code' | 'status'>) => void;
-}> = ({ building, onAddInvitation }) => {
+  onDeleteInvitation?: (invitationId: string, reason: string) => ActionOutcome;
+}> = ({ building, activeRole, isLiveMode = false, onAddInvitation, onDeleteInvitation }) => {
+  const isPresident = activeRole === 'رئيس اتحاد الملاك';
   const [selectedId, setSelectedId] = useState(
     building.invitations[0]?.id ?? ''
   );
@@ -405,6 +1381,12 @@ export const InvitationsQrScreen: React.FC<{
   const [phone, setPhone] = useState('');
   const [unitCode, setUnitCode] = useState(building.units[0]?.code ?? '');
   const [role, setRole] = useState<Invitation['role']>('مالك');
+  const [deletingInv, setDeletingInv] = useState<Invitation | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setUnitCode(building.units[0]?.code ?? '');
+  }, [building.id, building.units.length]);
 
   const activeInv =
     building.invitations.find((i) => i.id === selectedId) ??
@@ -419,8 +1401,8 @@ export const InvitationsQrScreen: React.FC<{
     expiryDate.setUTCDate(expiryDate.getUTCDate() + 30);
     onAddInvitation({
       inviteeName: inviteeName.trim(),
-      phone: phone.trim() || '0100-000-0000',
-      unitCode: unitCode || 'A-101',
+      phone: phone.trim() || '—',
+      unitCode: unitCode || '101',
       role,
       expiresAt: expiryDate.toISOString().slice(0, 10),
     });
@@ -429,24 +1411,35 @@ export const InvitationsQrScreen: React.FC<{
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       <div>
         <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
-          الدعوات ومعاينة رمز الاستجابة السريعة (QR)
+          الدعوات ورمز الاستجابة السريعة (QR)
         </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          توليد دعوات انضمام محلية تجريبية مع معاينة بصرية لرمز QR بدون إرسال رسائل أو ربط سحابي.
+        <p className="text-xs sm:text-sm text-slate-600 mt-1">
+          {isLiveMode
+            ? 'توليد دعوات انضمام حقيقية للسكان والملاك ومشاركتها عبر واتساب أو QR.'
+            : 'توليد دعوات انضمام مع معاينة بصرية لرمز QR ومشاركتها.'}
         </p>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-7 space-y-6">
+      {notice && (
+        <div className="px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center justify-between gap-3">
+          <span>{notice}</span>
+          <button type="button" onClick={() => setNotice(null)} className="font-semibold hover:underline">
+            إخفاء
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
+        <div className="lg:col-span-7 space-y-5 sm:space-y-6">
           <form
             onSubmit={handleCreate}
-            className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+            className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
           >
             <h2 className="font-display text-base font-bold text-slate-900">
-              إنشاء دعوة تجريبية جديدة
+              إنشاء دعوة جديدة
             </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <label className="space-y-1">
@@ -457,7 +1450,7 @@ export const InvitationsQrScreen: React.FC<{
                   value={inviteeName}
                   onChange={(e) => setInviteeName(e.target.value)}
                   placeholder="الاسم الكامل"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
                 />
               </label>
               <label className="space-y-1">
@@ -467,7 +1460,7 @@ export const InvitationsQrScreen: React.FC<{
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="0100-xxx-xxxx"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
                 />
               </label>
               <label className="space-y-1">
@@ -475,7 +1468,7 @@ export const InvitationsQrScreen: React.FC<{
                 <select
                   value={unitCode}
                   onChange={(e) => setUnitCode(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
                 >
                   {building.units.map((u) => (
                     <option key={u.id} value={u.code}>
@@ -489,7 +1482,7 @@ export const InvitationsQrScreen: React.FC<{
                 <select
                   value={role}
                   onChange={(e) => setRole(e.target.value as Invitation['role'])}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
                 >
                   <option value="مالك">مالك</option>
                   <option value="مستأجر">مستأجر</option>
@@ -499,54 +1492,75 @@ export const InvitationsQrScreen: React.FC<{
             </div>
             <button
               type="submit"
-              className="px-4 py-2 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800"
+              className="w-full sm:w-auto px-4 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800"
             >
-              توليد رمز الدعوة التجريبي
+              توليد رمز الدعوة
             </button>
           </form>
 
           <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
             {building.invitations.map((inv) => (
-              <button
+              <div
                 key={inv.id}
-                type="button"
                 onClick={() => setSelectedId(inv.id)}
-                className={`w-full p-4 text-right flex items-center justify-between gap-3 transition-colors ${
+                className={`p-4 text-right flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer transition-colors ${
                   activeInv?.id === inv.id ? 'bg-teal-50/60' : 'hover:bg-slate-50'
                 }`}
               >
-                <div>
-                  <div className="text-sm font-semibold text-slate-900">
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold text-slate-900 truncate">
                     {inv.inviteeName}
                   </div>
-                  <div className="text-xs text-slate-500 mt-0.5 font-mono-num">
+                  <div className="text-xs text-slate-500 mt-0.5 font-mono-num break-all">
                     {inv.code} · وحدة {inv.unitCode} · {inv.role}
                   </div>
                 </div>
-                <span
-                  className={`text-xs font-semibold ${
-                    inv.status === 'نشطة' ? 'text-emerald-700' : 'text-slate-500'
-                  }`}
-                >
-                  {inv.status}
-                </span>
-              </button>
+                <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                  <span
+                    className={`text-xs font-semibold ${
+                      inv.status === 'نشطة' ? 'text-emerald-700' : 'text-slate-500'
+                    }`}
+                  >
+                    {inv.status}
+                  </span>
+                  {isPresident && onDeleteInvitation && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeletingInv(inv);
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 bg-rose-50 border border-rose-200 text-rose-700 rounded-lg text-xs font-medium"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>إلغاء وحذف</span>
+                    </button>
+                  )}
+                </div>
+              </div>
             ))}
+            {building.invitations.length === 0 && (
+              <div className="p-8 text-center text-sm text-slate-500">
+                لا توجد دعوات منشأة حالياً.
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-6 flex flex-col items-center text-center space-y-4">
+        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 flex flex-col items-center text-center space-y-4">
           {activeInv ? (
             <>
-              <div className="text-xs font-semibold text-amber-800">
-                DEMO INVITATION PREVIEW · غير مربوط بمصادقة فعلية
-              </div>
+              {!isLiveMode && (
+                <div className="text-xs font-semibold text-amber-800">
+                  DEMO INVITATION PREVIEW
+                </div>
+              )}
               <QrVisual code={activeInv.code} size={180} />
-              <div>
-                <div className="font-display text-base font-bold text-slate-900">
+              <div className="min-w-0 max-w-full">
+                <div className="font-display text-base font-bold text-slate-900 break-words">
                   {activeInv.inviteeName}
                 </div>
-                <div className="font-mono-num text-sm text-teal-800 font-semibold mt-1">
+                <div className="font-mono-num text-sm text-teal-800 font-semibold mt-1 break-all">
                   {activeInv.code}
                 </div>
                 <div className="text-xs text-slate-500 mt-1">
@@ -574,10 +1588,10 @@ export const InvitationsQrScreen: React.FC<{
                       href={buildWhatsAppShareUrl(inviteMsg, activeInv.phone)}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 whitespace-nowrap"
+                      className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 whitespace-nowrap"
                     >
                       <MessageCircle className="w-4 h-4" />
-                      <span>إرسال الدعوة عبر واتساب</span>
+                      <span>إرسال عبر واتساب</span>
                     </a>
                     <button
                       type="button"
@@ -588,7 +1602,7 @@ export const InvitationsQrScreen: React.FC<{
                           setTimeout(() => setCopiedInv(false), 2000);
                         }
                       }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 bg-white text-slate-700 text-xs font-medium rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                      className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-slate-200 bg-white text-slate-700 text-xs font-medium rounded-lg hover:bg-slate-50 whitespace-nowrap"
                     >
                       <Copy className="w-3.5 h-3.5" />
                       <span>{copiedInv ? 'تم النسخ' : 'نسخ النص'}</span>
@@ -598,17 +1612,35 @@ export const InvitationsQrScreen: React.FC<{
               })()}
             </>
           ) : (
-            <div className="text-sm text-slate-500">اختر دعوة لمعاينة رمز QR.</div>
+            <div className="text-sm text-slate-500 py-8">اختر دعوة لمعاينة رمز QR.</div>
           )}
         </div>
       </div>
+
+      {deletingInv && onDeleteInvitation && (
+        <PresidentReasonModal
+          title={`إلغاء وحذف الدعوة (${deletingInv.code})`}
+          description="سيتم حذف الدعوة فوراً وتوثيق الإجراء في سجل رقابة أمين الصندوق وعضو مجلس الإدارة."
+          confirmLabel="تأكيد الإلغاء والحذف"
+          variant="danger"
+          onCancel={() => setDeletingInv(null)}
+          onConfirm={(reason) => {
+            const res = onDeleteInvitation(deletingInv.id, reason);
+            if (!res.ok) return res.error ?? 'تعذر حذف الدعوة.';
+            setNotice(`تم إلغاء وحذف الدعوة ${deletingInv.code} وتسجيل الإجراء في سجل الرقابة.`);
+            setDeletingInv(null);
+            return null;
+          }}
+        />
+      )}
     </div>
   );
 };
 
 export const ReportsCenterScreen: React.FC<{
   building: BuildingData;
-}> = ({ building }) => {
+  isLiveMode?: boolean;
+}> = ({ building, isLiveMode = false }) => {
   const [previewDoc, setPreviewDoc] = useState<
     'liquidity' | 'arrears' | 'expenses' | 'budget' | null
   >(null);
@@ -690,23 +1722,23 @@ export const ReportsCenterScreen: React.FC<{
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
             التقارير ومركز المستندات والتصدير
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            معاينة وطباعة وتصدير تقارير العقار فعلياً إلى ملفات CSV و Excel (.xls) بدقة القرش من البيانات الحالية في الذاكرة (DEMO).
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
+            معاينة وطباعة وتصدير تقارير العقار إلى ملفات CSV و Excel (.xls) بدقة القرش.
           </p>
         </div>
         <button
           type="button"
           onClick={handleDownloadExcelWorkbook}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
+          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
         >
           <FileSpreadsheet className="w-4 h-4" />
-          <span>تصدير حزمة Excel الشاملة (4 أوراق .xls)</span>
+          <span>تصدير حزمة Excel الشاملة (.xls)</span>
         </button>
       </div>
 
@@ -723,15 +1755,11 @@ export const ReportsCenterScreen: React.FC<{
         </div>
       )}
 
-      <div className="px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600">
-        ملاحظة شفافية: التصدير الفعلي لملفات <strong>CSV (UTF-8 BOM)</strong> و<strong>Excel (.xls)</strong> مفعّل ويعمل محلياً بدقة الوحدات الفرعية؛ بينما توليد ملفات <strong>PDF عربية مستقلة</strong> مؤجل للمرحلة الخادمية (يمكن استخدام طباعة المتصفح من المعاينة).
-      </div>
-
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {docs.map((doc) => (
           <div
             key={doc.id}
-            className="bg-white border border-slate-200 rounded-xl p-5 flex flex-col justify-between gap-4"
+            className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-4"
           >
             <div className="space-y-2">
               <div className="text-xs font-mono-num text-teal-700 font-semibold">
@@ -746,14 +1774,14 @@ export const ReportsCenterScreen: React.FC<{
               <button
                 type="button"
                 onClick={() => setPreviewDoc(doc.id)}
-                className="flex-1 py-2 px-3 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800"
+                className="flex-1 py-2.5 px-3 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800"
               >
                 معاينة المستند
               </button>
               <button
                 type="button"
                 onClick={doc.onCsv}
-                className="inline-flex items-center gap-1.5 py-2 px-3 border border-teal-600 bg-teal-50 text-teal-900 text-xs font-semibold rounded-lg hover:bg-teal-100 whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 py-2.5 px-3 border border-teal-600 bg-teal-50 text-teal-900 text-xs font-semibold rounded-lg hover:bg-teal-100 whitespace-nowrap"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>CSV</span>
@@ -764,14 +1792,16 @@ export const ReportsCenterScreen: React.FC<{
       </div>
 
       {previewDoc && (
-        <div className="print-modal-backdrop fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="print-modal-content bg-white border border-slate-200 rounded-xl max-w-2xl w-full p-6 space-y-5 max-h-[85vh] overflow-y-auto">
-            <div className="flex items-start justify-between border-b border-slate-200 pb-3">
-              <div>
-                <div className="text-[11px] font-semibold text-amber-800">
-                  DEMO / NON-PRODUCTION REPORT PREVIEW
-                </div>
-                <h2 className="font-display text-lg font-bold text-slate-900 mt-1">
+        <div className="print-modal-backdrop fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
+          <div className="print-modal-content bg-white border border-slate-200 rounded-xl max-w-2xl w-full p-4 sm:p-6 space-y-5 max-h-[85vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
+              <div className="min-w-0">
+                {!isLiveMode && (
+                  <div className="text-[11px] font-semibold text-amber-800">
+                    DEMO / NON-PRODUCTION REPORT PREVIEW
+                  </div>
+                )}
+                <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 mt-1">
                   {docs.find((d) => d.id === previewDoc)?.title}
                 </h2>
                 <div className="text-xs text-slate-500 mt-0.5">
@@ -781,7 +1811,7 @@ export const ReportsCenterScreen: React.FC<{
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700"
+                className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700 shrink-0"
               >
                 <Printer className="w-4 h-4" />
                 <span>طباعة</span>
@@ -790,25 +1820,25 @@ export const ReportsCenterScreen: React.FC<{
 
             {previewDoc === 'liquidity' && (
               <dl className="divide-y divide-slate-100 text-sm">
-                <div className="py-2.5 flex justify-between">
+                <div className="py-2.5 flex justify-between gap-2">
                   <dt className="text-slate-600">الصندوق النقدي</dt>
                   <dd className="font-mono-num font-semibold">
                     {formatEgp(summary.cash)}
                   </dd>
                 </div>
-                <div className="py-2.5 flex justify-between">
+                <div className="py-2.5 flex justify-between gap-2">
                   <dt className="text-slate-600">الحساب البنكي الجاري</dt>
                   <dd className="font-mono-num font-semibold">
                     {formatEgp(summary.bank)}
                   </dd>
                 </div>
-                <div className="py-2.5 flex justify-between">
+                <div className="py-2.5 flex justify-between gap-2">
                   <dt className="text-slate-600">صندوق الاحتياطي الرأسمالي</dt>
                   <dd className="font-mono-num font-semibold">
                     {formatEgp(summary.reserve)}
                   </dd>
                 </div>
-                <div className="py-2.5 flex justify-between font-bold text-base">
+                <div className="py-2.5 flex justify-between gap-2 font-bold text-base">
                   <dt className="text-slate-900">إجمالي السيولة المتاحة</dt>
                   <dd className="font-mono-num text-teal-800">
                     {formatEgp(summary.totalLiquidity)}
@@ -819,26 +1849,26 @@ export const ReportsCenterScreen: React.FC<{
 
             {previewDoc === 'arrears' && (
               <div className="space-y-3 text-sm">
-                <div className="flex justify-between py-2 border-b border-slate-100">
+                <div className="flex justify-between gap-2 py-2 border-b border-slate-100">
                   <span className="text-slate-600">إجمالي المطالبات</span>
                   <span className="font-mono-num font-semibold">
                     {formatEgp(summary.totalBilled)}
                   </span>
                 </div>
-                <div className="flex justify-between py-2 border-b border-slate-100">
+                <div className="flex justify-between gap-2 py-2 border-b border-slate-100">
                   <span className="text-slate-600">إجمالي المحصل</span>
                   <span className="font-mono-num font-semibold text-emerald-700">
                     {formatEgp(summary.totalCollected)}
                   </span>
                 </div>
-                <div className="flex justify-between py-2 border-b border-slate-100 font-bold">
-                  <span className="text-slate-900">إجمالي المتأخرات المستحقة (حساب 1200)</span>
+                <div className="flex justify-between gap-2 py-2 border-b border-slate-100 font-bold">
+                  <span className="text-slate-900">إجمالي المتأخرات المستحقة</span>
                   <span className="font-mono-num text-amber-700">
                     {formatEgp(summary.totalArrears)}
                   </span>
                 </div>
-                <div className="flex justify-between py-2">
-                  <span className="text-slate-600">الدفعات المقدمة والأرصدة الدائنة للوحدات (حساب 2100)</span>
+                <div className="flex justify-between gap-2 py-2">
+                  <span className="text-slate-600">الدفعات المقدمة للوحدات</span>
                   <span className="font-mono-num font-semibold text-teal-700">
                     {formatEgp(summary.totalAdvanceCredits)}
                   </span>
@@ -856,11 +1886,6 @@ export const ReportsCenterScreen: React.FC<{
                       </div>
                       <div className="text-slate-500">
                         {e.date} · {e.category} · {e.type}
-                        {e.status === 'pending_approval'
-                          ? ' · بانتظار الاعتماد'
-                          : e.status === 'rejected'
-                            ? ' · مرفوض'
-                            : ''}
                       </div>
                     </div>
                     <div className="font-mono-num font-semibold shrink-0">
@@ -868,12 +1893,15 @@ export const ReportsCenterScreen: React.FC<{
                     </div>
                   </div>
                 ))}
+                {building.incomeExpenses.length === 0 && (
+                  <div className="py-6 text-center text-slate-500">لا توجد قيود مسجلة.</div>
+                )}
               </div>
             )}
 
             {previewDoc === 'budget' && (
               <div className="space-y-3 text-xs">
-                <div className="grid grid-cols-3 gap-2 p-3 bg-slate-50 rounded-lg">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-3 bg-slate-50 rounded-lg">
                   <div>
                     <div className="text-slate-500">المخطط ({budget.fiscalYear})</div>
                     <div className="font-mono-num font-bold text-slate-900 mt-0.5">
@@ -934,7 +1962,7 @@ export const ReportsCenterScreen: React.FC<{
               <button
                 type="button"
                 onClick={() => setPreviewDoc(null)}
-                className="px-4 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg"
+                className="px-4 py-2.5 bg-slate-900 text-white text-xs font-semibold rounded-lg"
               >
                 إغلاق المعاينة
               </button>
@@ -948,6 +1976,8 @@ export const ReportsCenterScreen: React.FC<{
 
 export const SettingsMembershipScreen: React.FC<{
   building: BuildingData;
+  activeRole: DemoRole;
+  isLiveMode?: boolean;
   onChangeDefaultMethod: (method: AllocationMethod) => void;
   onChangeBankOverdraftPolicy: (policy: BankOverdraftPolicy) => void;
   onUpdateExpenseApprovalPolicy: (payload: {
@@ -960,14 +1990,23 @@ export const SettingsMembershipScreen: React.FC<{
     memberId: string,
     role: BuildingMembership['role']
   ) => void;
+  onReviewOversight?: (params: {
+    recordId: string;
+    decision: 'approved' | 'objected';
+    note?: string;
+    rollback?: boolean;
+  }) => ActionOutcome;
 }> = ({
   building,
+  activeRole,
+  isLiveMode = false,
   onChangeDefaultMethod,
   onChangeBankOverdraftPolicy,
   onUpdateExpenseApprovalPolicy,
   onChangeAutoApplyAdvanceCredits,
   onToggleMemberStatus,
   onChangeMemberRole,
+  onReviewOversight,
 }) => {
   const [approvalEnabled, setApprovalEnabled] = useState(
     building.expenseApprovalPolicy?.enabled ?? true
@@ -1007,25 +2046,34 @@ export const SettingsMembershipScreen: React.FC<{
       setPolicyError(outcome.error ?? 'تعذر حفظ سياسة الاعتماد.');
       return;
     }
-    setPolicyMsg('تم تحديث سياسة اعتماد المصروفات والرقابة المزدوجة (DEMO).');
+    setPolicyMsg('تم تحديث سياسة اعتماد المصروفات والرقابة المزدوجة بنجاح.');
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       <div>
         <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
-          الإعدادات وإدارة العضوية
+          الإعدادات والرقابة وإدارة العضوية
         </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          ضبط السياسات المالية (التوزيع، السحب على المكشوف، الرقابة المزدوجة، والدفعات المقدمة) وأدوار أعضاء الاتحاد.
+        <p className="text-xs sm:text-sm text-slate-600 mt-1">
+          سجل رقابة تعديلات وحذف رئيس الاتحاد، وضبط السياسات المالية وأدوار أعضاء الاتحاد.
         </p>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      {/* Prominent Board Oversight Panel (Treasurer + Board Member review & rollback) */}
+      {onReviewOversight && (
+        <OversightBoardPanel
+          records={building.oversightLog ?? []}
+          activeRole={activeRole}
+          onReviewOversight={onReviewOversight}
+        />
+      )}
+
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
         <h2 className="font-display text-base font-bold text-slate-900">
           السياسة المالية الافتراضية للعقار
         </h2>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-3 text-xs">
           {(
             ['equal', 'area', 'ownership', 'actual', 'custom'] as AllocationMethod[]
           ).map((m) => (
@@ -1045,10 +2093,10 @@ export const SettingsMembershipScreen: React.FC<{
         </div>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3">
         <div>
           <h2 className="font-display text-base font-bold text-slate-900">
-            سياسة السحب على المكشوف للحساب البنكي (تجريبي)
+            سياسة السحب على المكشوف للحساب البنكي
           </h2>
           <p className="text-xs text-slate-500 mt-1">
             السحب على المكشوف من الصندوق النقدي الفعلي أو صندوق الاحتياطي محظور دائماً. يمكن ضبط سياسة الحساب البنكي الجاري فقط:
@@ -1080,7 +2128,7 @@ export const SettingsMembershipScreen: React.FC<{
           >
             <div>تحذير مع اشتراط تفويض معتمد وسبب موثق</div>
             <div className="text-[11px] text-slate-500 font-normal mt-0.5">
-              يسمح بالسحب البنكي فقط لرئيس الاتحاد أو أمين الصندوق مع تسجيل سبب وتدقيق تجريبي.
+              يسمح بالسحب البنكي فقط لرئيس الاتحاد أو أمين الصندوق مع تسجيل سبب موثق.
             </div>
           </button>
         </div>
@@ -1089,14 +2137,14 @@ export const SettingsMembershipScreen: React.FC<{
       {/* EXP-002: Dual-Control Expense Approval Policy */}
       <form
         onSubmit={handleSaveApprovalPolicy}
-        className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+        className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
       >
         <div>
           <h2 className="font-display text-base font-bold text-slate-900">
-            سياسة اعتماد المصروفات والرقابة المزدوجة (EXP-002)
+            سياسة اعتماد المصروفات والرقابة المزدوجة
           </h2>
           <p className="text-xs text-slate-500 mt-1">
-            المصروفات التي تتجاوز الحد المحدد (أو المقدّمة من عضو مجلس إدارة) تدخل حالة «بانتظار الاعتماد» بدون أثر على الأرصدة لحين اعتمادها من دور مخوّل آخر (رئيس الاتحاد / أمين الصندوق).
+            المصروفات التي تتجاوز الحد المحدد (أو المقدّمة من عضو مجلس إدارة) تدخل حالة «بانتظار الاعتماد» بدون أثر على الأرصدة لحين اعتمادها من دور مخوّل آخر.
           </p>
         </div>
 
@@ -1111,8 +2159,8 @@ export const SettingsMembershipScreen: React.FC<{
           </div>
         )}
 
-        <div className="flex flex-wrap items-end gap-4 text-xs">
-          <label className="flex items-center gap-2 text-slate-800 font-medium py-2">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-end gap-3 sm:gap-4 text-xs">
+          <label className="flex items-center gap-2 text-slate-800 font-medium py-1">
             <input
               type="checkbox"
               checked={approvalEnabled}
@@ -1130,13 +2178,13 @@ export const SettingsMembershipScreen: React.FC<{
               step="0.01"
               value={thresholdInput}
               onChange={(e) => setThresholdInput(e.target.value)}
-              className="w-40 px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
+              className="w-full sm:w-40 px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
             />
           </label>
 
           <button
             type="submit"
-            className="px-4 py-2 bg-teal-700 text-white rounded-lg text-xs font-semibold hover:bg-teal-800"
+            className="w-full sm:w-auto px-4 py-2.5 bg-teal-700 text-white rounded-lg text-xs font-semibold hover:bg-teal-800"
           >
             حفظ سياسة الاعتماد
           </button>
@@ -1144,10 +2192,10 @@ export const SettingsMembershipScreen: React.FC<{
       </form>
 
       {/* RCP-003: Advance Credit (2100) Auto-Apply Policy */}
-      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="font-display text-base font-bold text-slate-900">
-            التطبيق التلقائي للدفعات المقدمة — حساب 2100 (RCP-003)
+            التطبيق التلقائي للدفعات المقدمة
           </h2>
           <p className="text-xs text-slate-500 mt-1">
             عند إصدار مطالبة جديدة لوحدة لديها رصيد دائن مقدم، يتم خصم الرصيد المقدم تلقائياً لتسوية المطالبة الجديدة (FIFO).
@@ -1158,7 +2206,7 @@ export const SettingsMembershipScreen: React.FC<{
           onClick={() =>
             onChangeAutoApplyAdvanceCredits(!building.autoApplyAdvanceCredits)
           }
-          className={`px-4 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+          className={`w-full sm:w-auto px-4 py-2.5 rounded-lg text-xs font-semibold border transition-colors shrink-0 ${
             building.autoApplyAdvanceCredits
               ? 'border-teal-600 bg-teal-50 text-teal-900'
               : 'border-slate-200 bg-slate-50 text-slate-600'
@@ -1169,17 +2217,17 @@ export const SettingsMembershipScreen: React.FC<{
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-slate-200 font-display text-base font-bold text-slate-900">
-          أعضاء وصلاحيات الاتحاد (محلي في الذاكرة)
+        <div className="px-4 sm:px-5 py-4 border-b border-slate-200 font-display text-base font-bold text-slate-900">
+          أعضاء وصلاحيات الاتحاد {isLiveMode ? '' : '(في الذاكرة)'}
         </div>
         <div className="divide-y divide-slate-100">
           {building.memberships.map((mem) => (
             <div
               key={mem.id}
-              className="p-4 flex flex-wrap items-center justify-between gap-4"
+              className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
             >
-              <div>
-                <div className="text-sm font-semibold text-slate-900">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-slate-900 truncate">
                   {mem.name}
                 </div>
                 <div className="text-xs text-slate-500 mt-0.5 font-mono-num">
@@ -1187,13 +2235,13 @@ export const SettingsMembershipScreen: React.FC<{
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
                 <select
                   value={mem.role}
                   onChange={(e) =>
                     onChangeMemberRole(mem.id, e.target.value as DemoRole)
                   }
-                  className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white"
+                  className="flex-1 sm:flex-none px-2.5 py-2 border border-slate-200 rounded-lg text-xs bg-white"
                 >
                   <option value="رئيس اتحاد الملاك">رئيس اتحاد الملاك</option>
                   <option value="أمين الصندوق">أمين الصندوق</option>
@@ -1203,7 +2251,7 @@ export const SettingsMembershipScreen: React.FC<{
                 <button
                   type="button"
                   onClick={() => onToggleMemberStatus(mem.id)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                  className={`px-3 py-2 rounded-lg text-xs font-semibold border ${
                     mem.status === 'نشط'
                       ? 'border-emerald-200 text-emerald-700 bg-emerald-50'
                       : 'border-slate-200 text-slate-500 bg-slate-50'

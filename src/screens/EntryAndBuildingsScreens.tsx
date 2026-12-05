@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Building2, Check, Plus, ShieldAlert } from 'lucide-react';
 import type { BuildingData, DemoRole, ScreenId } from '../types';
 import { computeBuildingSummary, formatEgp, formatPct } from '../utils/calculations';
+import type { HubBuildingLink } from '../services/hubDirectoryService';
 
 const ROLES: Array<{ role: DemoRole; desc: string }> = [
   { role: 'رئيس اتحاد الملاك', desc: 'صلاحيات العرض والإدارة والتصويت وإصدار الدعوات' },
@@ -170,6 +171,9 @@ export const LoginScreen: React.FC<{
 export const BuildingSwitcherScreen: React.FC<{
   buildings: BuildingData[];
   activeBuildingId: string;
+  isLiveMode?: boolean;
+  hubBuildings?: HubBuildingLink[];
+  onOpenLiveBuilding?: (link: HubBuildingLink) => void;
   onSwitchBuilding: (id: string) => void;
   onNavigate: (screen: ScreenId) => void;
   onAddBuildingDemo: (payload: {
@@ -183,6 +187,9 @@ export const BuildingSwitcherScreen: React.FC<{
 }> = ({
   buildings,
   activeBuildingId,
+  isLiveMode = false,
+  hubBuildings = [],
+  onOpenLiveBuilding,
   onSwitchBuilding,
   onNavigate,
   onAddBuildingDemo,
@@ -202,7 +209,7 @@ export const BuildingSwitcherScreen: React.FC<{
       name: name.trim(),
       city: city.trim() || 'القاهرة',
       district: district.trim() || 'مدينة نصر',
-      address: address.trim() || 'عنوان تجريبي داخل الذاكرة',
+      address: address.trim() || 'عنوان العقار',
       associationName: associationName.trim() || `اتحاد ملاك ${name.trim()}`,
       totalFloors: Math.max(1, Number(totalFloors) || 5),
     });
@@ -213,24 +220,107 @@ export const BuildingSwitcherScreen: React.FC<{
     setShowCreate(false);
   };
 
+  if (isLiveMode) {
+    return (
+      <div className="space-y-5">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+              اختيار وتبديل العمارة
+            </h1>
+            <p className="text-xs sm:text-sm text-slate-600 mt-1">
+              عماراتك المرتبطة بحسابك في التشغيل الحي — كل عمارة معزولة ببياناتها بالكامل.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('onboarding-wizard')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] bg-teal-700 text-white text-xs sm:text-sm font-semibold rounded-lg hover:bg-teal-800"
+            >
+              <Plus className="w-4 h-4" />
+              <span>إنشاء عمارة جديدة</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('join-building')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] border border-slate-200 bg-white text-slate-800 text-xs sm:text-sm font-semibold rounded-lg hover:bg-slate-50"
+            >
+              <span>انضمام بكود</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {hubBuildings.map((link) => {
+            const isCurrent = link.buildingId === activeBuildingId;
+            return (
+              <div
+                key={link.buildingId}
+                className={`bg-white border rounded-xl p-4 sm:p-5 flex flex-col justify-between gap-4 ${
+                  isCurrent ? 'border-teal-600' : 'border-slate-200'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex items-start justify-between gap-2">
+                    <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 break-words">
+                      {link.buildingName}
+                    </h2>
+                    {isCurrent && (
+                      <span className="text-xs font-semibold text-teal-700 shrink-0">
+                        النشطة حالياً
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 font-mono-num">
+                    معرف العقار: {link.buildingId}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isCurrent) {
+                        onNavigate('dashboard');
+                      } else {
+                        onOpenLiveBuilding?.(link);
+                      }
+                    }}
+                    className={`flex-1 sm:flex-none px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg ${
+                      isCurrent
+                        ? 'bg-teal-700 text-white hover:bg-teal-800'
+                        : 'bg-slate-900 text-white hover:bg-slate-800'
+                    }`}
+                  >
+                    {isCurrent ? 'فتح لوحة التحكم' : 'فتح هذه العمارة'}
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
             اختيار وتبديل العقار
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
             التبديل بين العقارات يحدث فوراً جميع المؤشرات المالية والوحدات وكشوف الحسابات.
           </p>
         </div>
         <button
           type="button"
           onClick={() => setShowCreate((v) => !v)}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
+          className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
         >
           <Plus className="w-4 h-4" />
-          <span>إضافة عقار تجريبي</span>
+          <span>إضافة عقار جديد</span>
         </button>
       </div>
 
@@ -343,35 +433,35 @@ export const BuildingSwitcherScreen: React.FC<{
                 <div className="text-xs text-slate-500">{b.address}</div>
               </div>
 
-              <div className="grid grid-cols-3 gap-3 py-3 border-y border-slate-100 text-xs">
-                <div>
+              <div className="grid grid-cols-3 gap-2 py-3 border-y border-slate-100 text-[11px] sm:text-xs">
+                <div className="min-w-0">
                   <div className="text-slate-500">الوحدات</div>
                   <div className="font-mono-num font-semibold text-slate-900 mt-0.5">
                     {b.units.length}
                   </div>
                 </div>
-                <div>
-                  <div className="text-slate-500">إجمالي السيولة</div>
-                  <div className="font-mono-num font-semibold text-slate-900 mt-0.5">
+                <div className="min-w-0">
+                  <div className="text-slate-500">السيولة</div>
+                  <div className="font-mono-num font-semibold text-slate-900 mt-0.5 break-words">
                     {formatEgp(summary.totalLiquidity)}
                   </div>
                 </div>
-                <div>
-                  <div className="text-slate-500">نسبة التحصيل</div>
+                <div className="min-w-0">
+                  <div className="text-slate-500">التحصيل</div>
                   <div className="font-mono-num font-semibold text-teal-700 mt-0.5">
                     {formatPct(summary.collectionRatePct)}
                   </div>
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
                   onClick={() => {
                     onSwitchBuilding(b.id);
                     onNavigate('dashboard');
                   }}
-                  className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                  className={`flex-1 sm:flex-none px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
                     isCurrent
                       ? 'bg-teal-700 text-white hover:bg-teal-800'
                       : 'bg-slate-900 text-white hover:bg-slate-800'
@@ -385,9 +475,9 @@ export const BuildingSwitcherScreen: React.FC<{
                     onSwitchBuilding(b.id);
                     onNavigate('buildings');
                   }}
-                  className="px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap shrink-0"
+                  className="px-3 py-2 min-h-[40px] text-xs font-medium text-slate-600 hover:text-slate-900 whitespace-nowrap"
                 >
-                  عرض بيانات العقار
+                  بيانات العقار
                 </button>
               </div>
             </div>
@@ -400,58 +490,95 @@ export const BuildingSwitcherScreen: React.FC<{
 
 export const BuildingInfoScreen: React.FC<{
   building: BuildingData;
-  onUpdateBuildingInfo: (patch: Partial<BuildingData>) => void;
-}> = ({ building, onUpdateBuildingInfo }) => {
+  activeRole?: DemoRole;
+  isLiveMode?: boolean;
+  onUpdateBuildingInfo: (patch: Partial<BuildingData>, reason?: string) => void;
+}> = ({ building, activeRole = 'رئيس اتحاد الملاك', isLiveMode = false, onUpdateBuildingInfo }) => {
   const [editing, setEditing] = useState(false);
   const [name, setName] = useState(building.name);
+  const [city, setCity] = useState(building.city);
+  const [district, setDistrict] = useState(building.district);
   const [address, setAddress] = useState(building.address);
   const [associationName, setAssociationName] = useState(building.associationName);
   const [totalFloors, setTotalFloors] = useState(building.totalFloors);
+  const [reason, setReason] = useState('');
+  const [reasonError, setReasonError] = useState('');
+
+  const isPresident = activeRole === 'رئيس اتحاد الملاك';
+
+  useEffect(() => {
+    setEditing(false);
+    setName(building.name);
+    setCity(building.city);
+    setDistrict(building.district);
+    setAddress(building.address);
+    setAssociationName(building.associationName);
+    setTotalFloors(building.totalFloors);
+    setReason('');
+    setReasonError('');
+  }, [building.id]);
 
   const summary = computeBuildingSummary(building);
   const totalArea = building.units.reduce((s, u) => s + u.areaSqm, 0);
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    onUpdateBuildingInfo({
-      name: name.trim() || building.name,
-      address: address.trim() || building.address,
-      associationName: associationName.trim() || building.associationName,
-      totalFloors: Math.max(1, Number(totalFloors) || building.totalFloors),
-    });
+    if (reason.trim().length < 3) {
+      setReasonError('يرجى كتابة سبب التعديل (3 أحرف على الأقل) لتوثيقه تحت رقابة أمين الصندوق وعضو مجلس الإدارة.');
+      return;
+    }
+    onUpdateBuildingInfo(
+      {
+        name: name.trim() || building.name,
+        city: city.trim() || building.city,
+        district: district.trim() || building.district,
+        address: address.trim() || building.address,
+        associationName: associationName.trim() || building.associationName,
+        totalFloors: Math.max(1, Number(totalFloors) || building.totalFloors),
+      },
+      reason.trim()
+    );
+    setReason('');
+    setReasonError('');
     setEditing(false);
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
             بيانات العقار والملف الهندسي
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
             المعلومات الأساسية للاتحاد والملكية الإجمالية للعقار النشط.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setName(building.name);
-            setAddress(building.address);
-            setAssociationName(building.associationName);
-            setTotalFloors(building.totalFloors);
-            setEditing((v) => !v);
-          }}
-          className="px-4 py-2 border border-slate-200 bg-white text-slate-700 text-sm font-medium rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
-        >
-          {editing ? 'إغلاق التعديل' : 'تعديل بيانات العقار'}
-        </button>
+        {isPresident && (
+          <button
+            type="button"
+            onClick={() => {
+              setName(building.name);
+              setCity(building.city);
+              setDistrict(building.district);
+              setAddress(building.address);
+              setAssociationName(building.associationName);
+              setTotalFloors(building.totalFloors);
+              setReason('');
+              setReasonError('');
+              setEditing((v) => !v);
+            }}
+            className="w-full sm:w-auto px-4 py-2.5 min-h-[42px] border border-slate-200 bg-white text-slate-700 text-sm font-medium rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
+          >
+            {editing ? 'إغلاق التعديل' : 'تعديل بيانات العقار'}
+          </button>
+        )}
       </div>
 
-      {editing && (
+      {editing && isPresident && (
         <form
           onSubmit={handleSave}
-          className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+          className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4"
         >
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <label className="block text-xs text-slate-600 space-y-1">
@@ -469,6 +596,24 @@ export const BuildingInfoScreen: React.FC<{
                 type="text"
                 value={associationName}
                 onChange={(e) => setAssociationName(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900"
+              />
+            </label>
+            <label className="block text-xs text-slate-600 space-y-1">
+              <span>المدينة</span>
+              <input
+                type="text"
+                value={city}
+                onChange={(e) => setCity(e.target.value)}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900"
+              />
+            </label>
+            <label className="block text-xs text-slate-600 space-y-1">
+              <span>الحي / المنطقة</span>
+              <input
+                type="text"
+                value={district}
+                onChange={(e) => setDistrict(e.target.value)}
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900"
               />
             </label>
@@ -491,12 +636,26 @@ export const BuildingInfoScreen: React.FC<{
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 font-mono-num"
               />
             </label>
+            <label className="block text-xs text-slate-600 space-y-1 sm:col-span-2">
+              <span>سبب التعديل (يُسجّل لرقابة أمين الصندوق وعضو مجلس الإدارة)</span>
+              <input
+                type="text"
+                value={reason}
+                onChange={(e) => {
+                  setReason(e.target.value);
+                  if (reasonError) setReasonError('');
+                }}
+                placeholder="مثال: تصحيح العنوان الرسمي للعمارة"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900"
+              />
+              {reasonError && <p className="text-xs text-rose-700 pt-0.5">{reasonError}</p>}
+            </label>
           </div>
           <button
             type="submit"
-            className="px-4 py-2 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
+            className="w-full sm:w-auto px-4 py-2.5 min-h-[42px] bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
           >
-            حفظ التعديلات في الذاكرة
+            {isLiveMode ? 'حفظ التعديلات وتوثيقها في الرقابة' : 'حفظ التعديلات وتوثيقها'}
           </button>
         </form>
       )}

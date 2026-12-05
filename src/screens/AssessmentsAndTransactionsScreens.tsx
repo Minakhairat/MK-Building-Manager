@@ -4,11 +4,13 @@ import {
   CheckCircle2,
   FilePlus2,
   MessageCircle,
+  Pencil,
   Plus,
   Printer,
   RotateCcw,
   Save,
   Search,
+  ShieldCheck,
   Trash2,
   XCircle,
 } from 'lucide-react';
@@ -24,6 +26,7 @@ import type {
   DemoRole,
   ExpenseIncomeEntry,
   FinancialAccountId,
+  PaymentSubmission,
   Receipt,
 } from '../types';
 import type { ActionOutcome } from '../App';
@@ -39,9 +42,12 @@ import {
   minorToEgp,
   parseEgpToMinor,
 } from '../utils/calculations';
+import { PresidentReasonModal } from '../components/PresidentActionModal';
 
 export const AssessmentsScreen: React.FC<{
   building: BuildingData;
+  activeRole: DemoRole;
+  isLiveMode?: boolean;
   onCreateAssessmentRun: (payload: {
     assessmentRunId: string;
     title: string;
@@ -61,16 +67,35 @@ export const AssessmentsScreen: React.FC<{
     targetAmountInput: number | string;
     customAmounts: Record<string, number | string>;
   }) => ActionOutcome;
-}> = ({ building, onCreateAssessmentRun, onSaveCustomDraft }) => {
+  onPresidentEditCharge?: (params: {
+    chargeId: string;
+    title: string;
+    category: ChargeItem['category'];
+    period: string;
+    amountInput: number | string;
+    dueDate: string;
+    reason: string;
+  }) => ActionOutcome;
+  onPresidentDeleteCharge?: (chargeId: string, reason: string) => ActionOutcome;
+}> = ({
+  building,
+  activeRole,
+  isLiveMode = false,
+  onCreateAssessmentRun,
+  onSaveCustomDraft,
+  onPresidentEditCharge,
+  onPresidentDeleteCharge,
+}) => {
+  const isPresident = activeRole === 'رئيس اتحاد الملاك';
   const today = getTodayIsoDate();
-  const [title, setTitle] = useState('مطالبة صيانة إضافية — ديسمبر 2026');
-  const [category, setCategory] = useState<ChargeItem['category']>('صيانة مصاعد');
+  const [title, setTitle] = useState('مطالبة صيانة شهرية');
+  const [category, setCategory] = useState<ChargeItem['category']>('اشتراك شهري');
   const [period, setPeriod] = useState(today.slice(0, 7));
   const [issueDate, setIssueDate] = useState(today);
   const [method, setMethod] = useState<AllocationMethod>(
     building.defaultAllocationMethod
   );
-  const [totalAmountInput, setTotalAmountInput] = useState<string>('18000');
+  const [totalAmountInput, setTotalAmountInput] = useState<string>('');
   const [customAmounts, setCustomAmounts] = useState<Record<string, string>>(() => {
     const map: Record<string, string> = {};
     for (const u of building.units) {
@@ -84,6 +109,18 @@ export const AssessmentsScreen: React.FC<{
   const [appliedRunId, setAppliedRunId] = useState<string | null>(null);
   const [appliedBanner, setAppliedBanner] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // Charge list management (President Edit / Delete under board oversight)
+  const [chargeQuery, setChargeQuery] = useState('');
+  const [editingCharge, setEditingCharge] = useState<ChargeItem | null>(null);
+  const [editChargeTitle, setEditChargeTitle] = useState('');
+  const [editChargeCategory, setEditChargeCategory] = useState<ChargeItem['category']>('اشتراك شهري');
+  const [editChargePeriod, setEditChargePeriod] = useState('');
+  const [editChargeAmount, setEditChargeAmount] = useState('');
+  const [editChargeDueDate, setEditChargeDueDate] = useState('');
+  const [editChargeReason, setEditChargeReason] = useState('');
+  const [editChargeError, setEditChargeError] = useState<string | null>(null);
+  const [deletingCharge, setDeletingCharge] = useState<ChargeItem | null>(null);
 
   // Sync local form state whenever active building or its unit roster changes (DEF-ACC-005)
   useEffect(() => {
@@ -132,7 +169,7 @@ export const AssessmentsScreen: React.FC<{
     }
     const outcome = onCreateAssessmentRun({
       assessmentRunId,
-      title: title.trim() || 'مطالبة مالية تجريبية',
+      title: title.trim() || 'مطالبة مالية',
       category,
       period: period.trim(),
       method,
@@ -147,7 +184,7 @@ export const AssessmentsScreen: React.FC<{
     }
     setAppliedRunId(assessmentRunId);
     setAppliedBanner(
-      `تم تسجيل المطالبة (${assessmentRunId}) "${title.trim()}" بإجمالي ${formatEgp(totalAllocatedEgp)} على ${evaluation.nonZeroRows.length} وحدة (في الذاكرة المحلية — DEMO فقط).`
+      `تم إصدار المطالبة (${assessmentRunId}) "${title.trim()}" بإجمالي ${formatEgp(totalAllocatedEgp)} على ${evaluation.nonZeroRows.length} وحدة${isLiveMode ? ' بنجاح.' : ' (في الذاكرة المحلية).'}`
     );
   };
 
@@ -166,7 +203,7 @@ export const AssessmentsScreen: React.FC<{
       return;
     }
     setAppliedBanner(
-      `تم حفظ مسودة التوزيع المخصص "${title.trim()}" محلياً في الذاكرة (لم يتم ترحيل أي مطالبات للوحدات).`
+      `تم حفظ مسودة التوزيع المخصص "${title.trim()}" (لم يتم ترحيل أي مطالبات للوحدات بعد).`
     );
   };
 
@@ -189,25 +226,71 @@ export const AssessmentsScreen: React.FC<{
     setAppliedBanner(`تم تحميل المسودة "${draft.title}" للمعاينة والتعديل.`);
   };
 
+  const openEditChargeModal = (c: ChargeItem) => {
+    setEditingCharge(c);
+    setEditChargeTitle(c.title);
+    setEditChargeCategory(c.category);
+    setEditChargePeriod(c.period);
+    setEditChargeAmount(String(c.amountEgp));
+    setEditChargeDueDate(c.dueDate);
+    setEditChargeReason('');
+    setEditChargeError(null);
+  };
+
+  const handleSaveChargeEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingCharge || !onPresidentEditCharge) return;
+    setEditChargeError(null);
+    const res = onPresidentEditCharge({
+      chargeId: editingCharge.id,
+      title: editChargeTitle.trim(),
+      category: editChargeCategory,
+      period: editChargePeriod.trim(),
+      amountInput: editChargeAmount,
+      dueDate: editChargeDueDate,
+      reason: editChargeReason.trim(),
+    });
+    if (!res.ok) {
+      setEditChargeError(res.error ?? 'تعذر تعديل المطالبة.');
+      return;
+    }
+    setEditingCharge(null);
+    setAppliedBanner('تم تعديل المطالبة وتسجيل الإجراء في سجل رقابة أمين الصندوق وعضو مجلس الإدارة.');
+  };
+
+  const filteredCharges = [...building.charges]
+    .reverse()
+    .filter((c) => {
+      const q = chargeQuery.trim().toLowerCase();
+      if (!q) return true;
+      const unitCode = building.units.find((u) => u.id === c.unitId)?.code ?? c.unitId;
+      return (
+        c.title.toLowerCase().includes(q) ||
+        c.period.toLowerCase().includes(q) ||
+        unitCode.toLowerCase().includes(q) ||
+        c.category.toLowerCase().includes(q)
+      );
+    });
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
             محرك توزيع المطالبات والرسوم
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            توزيع الرسوم الشهرية والطارئة بدقة القرش (وحدات فرعية صحيحة) مع التحقق الإلزامي ومعرّف تشغيلي فريد لمنع التكرار (DEMO).
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
+            توزيع الرسوم الشهرية والطارئة بدقة القرش مع التحقق الإلزامي ومعرّف تشغيلي فريد لمنع التكرار.
           </p>
         </div>
-        <div className="flex items-center gap-2 text-xs">
-          <span className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 font-mono-num">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="px-2.5 py-1.5 rounded-lg bg-slate-100 text-slate-700 font-mono-num truncate max-w-full">
             Run ID: {assessmentRunId}
           </span>
           <button
             type="button"
             onClick={handleStartNewRun}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 bg-white rounded-lg text-slate-700 hover:bg-slate-50 font-medium"
+            className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 bg-white rounded-lg text-slate-700 hover:bg-slate-50 font-medium whitespace-nowrap"
           >
             <FilePlus2 className="w-3.5 h-3.5" />
             <span>بدء مطالبة جديدة</span>
@@ -216,7 +299,7 @@ export const AssessmentsScreen: React.FC<{
       </div>
 
       {appliedBanner && (
-        <div className="px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-xl text-sm text-emerald-900 flex items-center justify-between gap-3">
+        <div className="px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs sm:text-sm text-emerald-900 flex items-center justify-between gap-3">
           <span>{appliedBanner}</span>
           <button
             type="button"
@@ -229,16 +312,16 @@ export const AssessmentsScreen: React.FC<{
       )}
 
       {actionError && (
-        <div className="px-4 py-3 bg-rose-50 border border-rose-200 rounded-xl text-sm text-rose-900 flex items-center gap-2">
+        <div className="px-4 py-3 bg-rose-50 border border-rose-200 rounded-xl text-xs sm:text-sm text-rose-900 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
           <span>{actionError}</span>
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
+        <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-4">
           <h2 className="font-display text-base font-bold text-slate-900">
-            إعدادات المطالبة
+            إعدادات المطالبة الجديدة
           </h2>
 
           <div className="space-y-3 text-xs">
@@ -248,11 +331,11 @@ export const AssessmentsScreen: React.FC<{
                 type="text"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
               />
             </label>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <label className="space-y-1">
                 <span className="text-slate-600">البند</span>
                 <select
@@ -260,7 +343,7 @@ export const AssessmentsScreen: React.FC<{
                   onChange={(e) =>
                     setCategory(e.target.value as ChargeItem['category'])
                   }
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
                 >
                   <option value="اشتراك شهري">اشتراك شهري</option>
                   <option value="صيانة مصاعد">صيانة مصاعد</option>
@@ -276,7 +359,7 @@ export const AssessmentsScreen: React.FC<{
                   value={period}
                   onChange={(e) => setPeriod(e.target.value)}
                   placeholder="2026-12"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
                 />
               </label>
             </div>
@@ -287,7 +370,7 @@ export const AssessmentsScreen: React.FC<{
                 type="date"
                 value={issueDate}
                 onChange={(e) => setIssueDate(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
+                className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
               />
             </label>
 
@@ -304,7 +387,7 @@ export const AssessmentsScreen: React.FC<{
                       setMethod(m);
                       setActionError(null);
                     }}
-                    className={`px-3 py-2 text-right rounded-lg border text-xs font-medium transition-colors ${
+                    className={`px-3 py-2.5 text-right rounded-lg border text-xs font-medium transition-colors ${
                       method === m
                         ? 'border-teal-600 bg-teal-50 text-teal-900 font-semibold'
                         : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
@@ -327,7 +410,8 @@ export const AssessmentsScreen: React.FC<{
                 step="0.01"
                 value={totalAmountInput}
                 onChange={(e) => setTotalAmountInput(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num font-semibold"
+                placeholder="أدخل إجمالي المبلغ المطلوب توزيعه..."
+                className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num font-semibold"
               />
             </label>
           </div>
@@ -380,8 +464,8 @@ export const AssessmentsScreen: React.FC<{
               className="w-full py-2.5 px-4 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed transition-colors"
             >
               {isAlreadyApplied
-                ? `تم تطبيق المطالبة (${assessmentRunId})`
-                : `تطبيق المطالبة تجريبياً (${formatMinorEgp(evaluation.totalAllocatedMinor)})`}
+                ? `تم إصدار المطالبة (${assessmentRunId})`
+                : `إصدار وتوزيع المطالبة (${formatMinorEgp(evaluation.totalAllocatedMinor)})`}
             </button>
 
             {method === 'custom' && (
@@ -389,10 +473,10 @@ export const AssessmentsScreen: React.FC<{
                 type="button"
                 disabled={!evaluation.canSaveDraft}
                 onClick={handleSaveDraft}
-                className="w-full py-2 px-4 border border-slate-300 bg-white text-slate-800 text-xs font-semibold rounded-lg hover:bg-slate-50 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+                className="w-full py-2.5 px-4 border border-slate-300 bg-white text-slate-800 text-xs font-semibold rounded-lg hover:bg-slate-50 disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
               >
                 <Save className="w-3.5 h-3.5" />
-                <span>حفظ التوزيع المخصص كمسودة تجريبية (بدون ترحيل)</span>
+                <span>حفظ التوزيع المخصص كمسودة (بدون ترحيل)</span>
               </button>
             )}
           </div>
@@ -426,7 +510,7 @@ export const AssessmentsScreen: React.FC<{
         </div>
 
         <div className="lg:col-span-7 bg-white border border-slate-200 rounded-xl overflow-hidden">
-          <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
+          <div className="px-4 sm:px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
                 معاينة التوزيع على الوحدات
@@ -436,7 +520,7 @@ export const AssessmentsScreen: React.FC<{
                 <span className="font-mono-num font-semibold text-slate-900">
                   {formatMinorEgp(evaluation.totalAllocatedMinor)}
                 </span>{' '}
-                · وحدات محمّلة بمبلغ &gt; 0: {evaluation.nonZeroRows.length}
+                · وحدات محمّلة: {evaluation.nonZeroRows.length}
               </p>
             </div>
           </div>
@@ -455,17 +539,17 @@ export const AssessmentsScreen: React.FC<{
               <tbody className="divide-y divide-slate-100">
                 {evaluation.rows.map((row) => (
                   <tr key={row.unitId} className="hover:bg-slate-50">
-                    <td className="py-2.5 px-4 font-mono-num font-semibold text-slate-900">
+                    <td className="py-2.5 px-4 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
                       {row.unitCode}
                     </td>
-                    <td className="py-2.5 px-4 text-slate-700">{row.ownerName}</td>
-                    <td className="py-2.5 px-4 text-xs text-slate-500 font-mono-num">
+                    <td className="py-2.5 px-4 text-slate-700 whitespace-nowrap">{row.ownerName}</td>
+                    <td className="py-2.5 px-4 text-xs text-slate-500 font-mono-num whitespace-nowrap">
                       {row.weightLabel}
                     </td>
-                    <td className="py-2.5 px-4 font-mono-num text-xs text-slate-600">
+                    <td className="py-2.5 px-4 font-mono-num text-xs text-slate-600 whitespace-nowrap">
                       {row.sharePct.toFixed(2)}%
                     </td>
-                    <td className="py-2.5 px-4 font-mono-num font-semibold text-teal-800">
+                    <td className="py-2.5 px-4 font-mono-num font-semibold text-teal-800 whitespace-nowrap">
                       {method === 'custom' ? (
                         <input
                           type="number"
@@ -485,11 +569,230 @@ export const AssessmentsScreen: React.FC<{
                     </td>
                   </tr>
                 ))}
+                {evaluation.rows.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="py-8 text-center text-slate-500 text-xs">
+                      لا توجد وحدات مسجلة في العمارة لتوزيع المطالبة عليها.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         </div>
       </div>
+
+      {/* Posted Charges Management Section (President Edit & Delete under Board Oversight) */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="p-4 sm:p-5 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-900">
+              المطالبات الصادرة الحالية ({building.charges.length})
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {isPresident
+                ? 'بصفتك رئيس اتحاد الملاك يمكنك تعديل أو حذف أي مطالبة مع تسجيل السبب فوراً في سجل رقابة أمين الصندوق وعضو مجلس الإدارة.'
+                : 'سجل جميع المطالبات الصادرة على وحدات العمارة.'}
+            </p>
+          </div>
+          <div className="relative w-full sm:w-64">
+            <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={chargeQuery}
+              onChange={(e) => setChargeQuery(e.target.value)}
+              placeholder="بحث برقم الوحدة أو العنوان..."
+              className="w-full pr-9 pl-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-xs"
+            />
+          </div>
+        </div>
+
+        <div className="divide-y divide-slate-100">
+          {filteredCharges.map((c) => {
+            const unit = building.units.find((u) => u.id === c.unitId);
+            return (
+              <div
+                key={c.id}
+                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50"
+              >
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="font-mono-num font-bold text-slate-900">
+                      وحدة {unit?.code ?? c.unitId}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{c.category}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono-num">فترة {c.period}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-mono-num">استحقاق {c.dueDate}</span>
+                  </div>
+                  <div className="text-sm font-semibold text-slate-900 break-words">
+                    {c.title}
+                  </div>
+                </div>
+                <div className="flex items-center justify-between sm:justify-end gap-3 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100">
+                  <span className="font-mono-num text-sm font-bold text-slate-900">
+                    {formatEgp(c.amountEgp)}
+                  </span>
+                  {isPresident && onPresidentEditCharge && onPresidentDeleteCharge && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => openEditChargeModal(c)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-200 rounded-lg hover:bg-teal-100"
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                        <span>تعديل</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeletingCharge(c)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-rose-700 bg-rose-50 border border-rose-200 rounded-lg hover:bg-rose-100"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>حذف</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+          {filteredCharges.length === 0 && (
+            <div className="p-8 text-center text-sm text-slate-500">
+              لا توجد مطالبات صادرة حالياً — جميع الوحدات برصيد 0 ج.م حتى تقوم بإصدار مطالبة جديدة.
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* President Edit Charge Modal */}
+      {editingCharge && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
+          <form
+            onSubmit={handleSaveChargeEdit}
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
+          >
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              تعديل المطالبة تحت الرقابة
+            </h2>
+            {editChargeError && (
+              <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+                {editChargeError}
+              </div>
+            )}
+            <div className="space-y-3 text-xs">
+              <label className="block space-y-1">
+                <span className="text-slate-600">عنوان المطالبة</span>
+                <input
+                  type="text"
+                  required
+                  value={editChargeTitle}
+                  onChange={(e) => setEditChargeTitle(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-slate-600">البند</span>
+                  <select
+                    value={editChargeCategory}
+                    onChange={(e) =>
+                      setEditChargeCategory(e.target.value as ChargeItem['category'])
+                    }
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
+                  >
+                    <option value="اشتراك شهري">اشتراك شهري</option>
+                    <option value="صيانة مصاعد">صيانة مصاعد</option>
+                    <option value="حراسة ونظافة">حراسة ونظافة</option>
+                    <option value="تسوية خاصة">تسوية خاصة</option>
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-600">المبلغ (ج.م)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    value={editChargeAmount}
+                    onChange={(e) => setEditChargeAmount(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  />
+                </label>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-slate-600">الفترة</span>
+                  <input
+                    type="text"
+                    required
+                    value={editChargePeriod}
+                    onChange={(e) => setEditChargePeriod(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-600">تاريخ الاستحقاق</span>
+                  <input
+                    type="date"
+                    required
+                    value={editChargeDueDate}
+                    onChange={(e) => setEditChargeDueDate(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  />
+                </label>
+              </div>
+              <label className="block space-y-1">
+                <span className="text-slate-700 font-semibold flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-teal-700" />
+                  <span>سبب التعديل (للرقابة) *</span>
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={editChargeReason}
+                  onChange={(e) => setEditChargeReason(e.target.value)}
+                  placeholder="مثال: تصحيح قيمة المطالبة وفق قرار الجمعية"
+                  className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                />
+              </label>
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingCharge(null)}
+                className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2.5 bg-teal-700 text-white rounded-lg text-sm font-semibold hover:bg-teal-800"
+              >
+                حفظ التعديل تحت الرقابة
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {deletingCharge && onPresidentDeleteCharge && (
+        <PresidentReasonModal
+          title={`حذف المطالبة: ${deletingCharge.title}`}
+          description={`سيتم حذف المطالبة بقيمة ${formatEgp(deletingCharge.amountEgp)} وتحديث رصيد الوحدة فوراً، مع حفظ نسخة كاملة في سجل رقابة أمين الصندوق وعضو مجلس الإدارة لإمكانية التراجع.`}
+          confirmLabel="تأكيد الحذف تحت الرقابة"
+          variant="danger"
+          onCancel={() => setDeletingCharge(null)}
+          onConfirm={(reason) => {
+            const res = onPresidentDeleteCharge(deletingCharge.id, reason);
+            if (!res.ok) return res.error ?? 'تعذر حذف المطالبة.';
+            setAppliedBanner(`تم حذف المطالبة "${deletingCharge.title}" وتسجيل الإجراء في سجل الرقابة.`);
+            setDeletingCharge(null);
+            return null;
+          }}
+        />
+      )}
     </div>
   );
 };
@@ -497,6 +800,7 @@ export const AssessmentsScreen: React.FC<{
 export const IncomeExpensesScreen: React.FC<{
   building: BuildingData;
   activeRole: DemoRole;
+  isLiveMode?: boolean;
   onAddEntry: (payload: {
     type: ExpenseIncomeEntry['type'];
     category: string;
@@ -518,6 +822,17 @@ export const IncomeExpensesScreen: React.FC<{
     replacementAmountInput?: number | string;
     replacementDescription?: string;
   }) => ActionOutcome;
+  onPresidentEditEntry?: (payload: {
+    entryId: string;
+    category: string;
+    description: string;
+    amountInput: number | string;
+    date: string;
+    accountId: FinancialAccountId;
+    supplierName?: string;
+    reason: string;
+  }) => ActionOutcome;
+  onPresidentDeleteEntry?: (entryId: string, reason: string) => ActionOutcome;
   onApprovePendingExpense: (entryId: string) => ActionOutcome;
   onRejectPendingExpense: (entryId: string, reason: string) => ActionOutcome;
   onUpsertBudgetLine: (payload: {
@@ -531,13 +846,17 @@ export const IncomeExpensesScreen: React.FC<{
 }> = ({
   building,
   activeRole,
+  isLiveMode = false,
   onAddEntry,
   onReverseEntry,
+  onPresidentEditEntry,
+  onPresidentDeleteEntry,
   onApprovePendingExpense,
   onRejectPendingExpense,
   onUpsertBudgetLine,
   onDeleteBudgetLine,
 }) => {
+  const isPresident = activeRole === 'رئيس اتحاد الملاك';
   const [activeTab, setActiveTab] = useState<'ledger' | 'approvals' | 'budget'>(
     'ledger'
   );
@@ -549,7 +868,7 @@ export const IncomeExpensesScreen: React.FC<{
   const [type, setType] = useState<ExpenseIncomeEntry['type']>('مصروف');
   const [category, setCategory] = useState('صيانة عامة');
   const [description, setDescription] = useState('');
-  const [amountInput, setAmountInput] = useState<string>('1200');
+  const [amountInput, setAmountInput] = useState<string>('');
   const [entryDate, setEntryDate] = useState<string>(getTodayIsoDate());
   const [accountId, setAccountId] = useState<FinancialAccountId>('cash');
   const [supplierName, setSupplierName] = useState('');
@@ -558,6 +877,18 @@ export const IncomeExpensesScreen: React.FC<{
   const [formError, setFormError] = useState<string | null>(null);
   const [actionBanner, setActionBanner] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  // President correction & delete state (under board oversight)
+  const [correctingEntry, setCorrectingEntry] = useState<ExpenseIncomeEntry | null>(null);
+  const [corrCategory, setCorrCategory] = useState('');
+  const [corrDescription, setCorrDescription] = useState('');
+  const [corrAmount, setCorrAmount] = useState('');
+  const [corrDate, setCorrDate] = useState('');
+  const [corrAccountId, setCorrAccountId] = useState<FinancialAccountId>('cash');
+  const [corrSupplier, setCorrSupplier] = useState('');
+  const [corrReason, setCorrReason] = useState('');
+  const [corrError, setCorrError] = useState<string | null>(null);
+  const [deletingEntry, setDeletingEntry] = useState<ExpenseIncomeEntry | null>(null);
 
   // Reject pending expense modal state (EXP-002)
   const [rejectingEntry, setRejectingEntry] = useState<ExpenseIncomeEntry | null>(
@@ -635,7 +966,7 @@ export const IncomeExpensesScreen: React.FC<{
     setType('مصروف');
     setCategory('صيانة عامة');
     setDescription('');
-    setAmountInput('1200');
+    setAmountInput('');
     setEntryDate(getTodayIsoDate());
     setAccountId('cash');
     setSupplierName('');
@@ -643,6 +974,40 @@ export const IncomeExpensesScreen: React.FC<{
     setOverdraftReason('');
     setFormError(null);
     setModalOpen(true);
+  };
+
+  const openCorrectionModal = (entry: ExpenseIncomeEntry) => {
+    setCorrectingEntry(entry);
+    setCorrCategory(entry.category);
+    setCorrDescription(entry.description);
+    setCorrAmount(String(entry.amountEgp));
+    setCorrDate(entry.date);
+    setCorrAccountId(entry.accountId);
+    setCorrSupplier(entry.supplierName ?? '');
+    setCorrReason('');
+    setCorrError(null);
+  };
+
+  const handleSaveCorrection = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!correctingEntry || !onPresidentEditEntry) return;
+    setCorrError(null);
+    const res = onPresidentEditEntry({
+      entryId: correctingEntry.id,
+      category: corrCategory.trim(),
+      description: corrDescription.trim(),
+      amountInput: corrAmount,
+      date: corrDate,
+      accountId: corrAccountId,
+      supplierName: corrSupplier.trim() || undefined,
+      reason: corrReason.trim(),
+    });
+    if (!res.ok) {
+      setCorrError(res.error ?? 'تعذر حفظ التصحيح.');
+      return;
+    }
+    setCorrectingEntry(null);
+    setActionBanner('تم حفظ التصحيح وتسجيله في سجل رقابة أمين الصندوق وعضو مجلس الإدارة.');
   };
 
   const handleSave = (e: React.FormEvent) => {
@@ -766,22 +1131,22 @@ export const IncomeExpensesScreen: React.FC<{
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="min-w-0">
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
             الإيرادات والمصروفات والميزانية
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            تسجيل القيود بدقة القرش، الرقابة المزدوجة على المصروفات (EXP-002)، ومقارنة الميزانية مقابل الفعلي (BUD-001).
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
+            تسجيل القيود بدقة القرش، الرقابة المزدوجة على المصروفات، ومقارنة الميزانية مقابل الفعلي.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
             <button
               type="button"
               onClick={() => setActiveTab('ledger')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
                 activeTab === 'ledger'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -792,7 +1157,7 @@ export const IncomeExpensesScreen: React.FC<{
             <button
               type="button"
               onClick={() => setActiveTab('approvals')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
                 activeTab === 'approvals'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -803,7 +1168,7 @@ export const IncomeExpensesScreen: React.FC<{
             <button
               type="button"
               onClick={() => setActiveTab('budget')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
                 activeTab === 'budget'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -816,7 +1181,7 @@ export const IncomeExpensesScreen: React.FC<{
           <button
             type="button"
             onClick={openAddModal}
-            className="inline-flex items-center gap-2 px-4 py-2 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
           >
             <Plus className="w-4 h-4" />
             <span>تسجيل قيد جديد</span>
@@ -846,18 +1211,18 @@ export const IncomeExpensesScreen: React.FC<{
 
       {activeTab === 'ledger' && (
         <>
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="relative flex-1 min-w-[220px]">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+            <div className="relative flex-1">
               <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="بحث بالبيان، البند، المرجع، أو المورد..."
-                className="w-full pr-9 pl-3 py-2 bg-white border border-slate-200 rounded-lg text-sm"
+                className="w-full pr-9 pl-3 py-2.5 bg-white border border-slate-200 rounded-lg text-sm"
               />
             </div>
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
               {(['الكل', 'مصروف', 'إيراد متنوع'] as const).map((t) => (
                 <button
                   key={t}
@@ -885,7 +1250,7 @@ export const IncomeExpensesScreen: React.FC<{
                     <th className="py-3 px-4">البند والبيان</th>
                     <th className="py-3 px-4">الحساب</th>
                     <th className="py-3 px-4">المبلغ</th>
-                    <th className="py-3 px-4">إجراء (غير قابل للتعديل)</th>
+                    <th className="py-3 px-4">إجراء</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -908,11 +1273,11 @@ export const IncomeExpensesScreen: React.FC<{
                               : 'hover:bg-slate-50'
                         }
                       >
-                        <td className="py-3 px-4 font-mono-num text-xs">
+                        <td className="py-3 px-4 font-mono-num text-xs whitespace-nowrap">
                           <div>{item.date}</div>
                           <div className="text-slate-400">{item.reference}</div>
                         </td>
-                        <td className="py-3 px-4 text-xs font-semibold space-y-1">
+                        <td className="py-3 px-4 text-xs font-semibold space-y-1 whitespace-nowrap">
                           <div
                             className={
                               isReversal
@@ -940,7 +1305,7 @@ export const IncomeExpensesScreen: React.FC<{
                             </div>
                           )}
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 min-w-[200px]">
                           <div
                             className={`font-medium ${
                               isReversed || isRejected
@@ -974,11 +1339,11 @@ export const IncomeExpensesScreen: React.FC<{
                             </div>
                           )}
                         </td>
-                        <td className="py-3 px-4 text-xs text-slate-600">
+                        <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
                           {building.accountMeta[item.accountId].label}
                         </td>
                         <td
-                          className={`py-3 px-4 font-mono-num font-semibold ${
+                          className={`py-3 px-4 font-mono-num font-semibold whitespace-nowrap ${
                             isPending || isRejected
                               ? 'text-slate-500'
                               : isEffectiveOutflow
@@ -993,31 +1358,60 @@ export const IncomeExpensesScreen: React.FC<{
                               : '+'}
                           {formatEgp(item.amountEgp)}
                         </td>
-                        <td className="py-3 px-4">
-                          {isPending ? (
-                            <button
-                              type="button"
-                              onClick={() => setActiveTab('approvals')}
-                              className="text-xs font-semibold text-amber-800 hover:underline"
-                            >
-                              مراجعة الاعتماد
-                            </button>
-                          ) : !isReversal && !isReversed && !isRejected ? (
-                            <button
-                              type="button"
-                              onClick={() => openReversalModal(item)}
-                              className="inline-flex items-center gap-1 text-xs font-medium text-amber-800 hover:text-amber-950 hover:underline whitespace-nowrap"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                              <span>عكس / تسوية (تجريبي)</span>
-                            </button>
-                          ) : (
-                            <span className="text-[11px] text-slate-400">مقفل</span>
-                          )}
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <div className="flex items-center gap-2.5">
+                            {isPending ? (
+                              <button
+                                type="button"
+                                onClick={() => setActiveTab('approvals')}
+                                className="text-xs font-semibold text-amber-800 hover:underline"
+                              >
+                                مراجعة الاعتماد
+                              </button>
+                            ) : !isReversal && !isReversed && !isRejected ? (
+                              <button
+                                type="button"
+                                onClick={() => openReversalModal(item)}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-amber-800 hover:text-amber-950 hover:underline whitespace-nowrap"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                                <span>عكس / تسوية</span>
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-slate-400">مقفل</span>
+                            )}
+                            {isPresident && !isReversal && onPresidentEditEntry && (
+                              <button
+                                type="button"
+                                onClick={() => openCorrectionModal(item)}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                                <span>تصحيح برقابة</span>
+                              </button>
+                            )}
+                            {isPresident && onPresidentDeleteEntry && (
+                              <button
+                                type="button"
+                                onClick={() => setDeletingEntry(item)}
+                                className="inline-flex items-center gap-1 text-xs font-medium text-rose-700 hover:underline whitespace-nowrap"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>حذف</span>
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     );
                   })}
+                  {filtered.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="py-10 text-center text-slate-500 text-sm">
+                        لا توجد إيرادات أو مصروفات مسجلة حتى الآن.
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
@@ -1029,7 +1423,7 @@ export const IncomeExpensesScreen: React.FC<{
         <div className="space-y-4">
           <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
             <div>
-              <strong>سياسة الرقابة المزدوجة (EXP-002):</strong> الدور النشط حالياً هو{' '}
+              <strong>سياسة الرقابة المزدوجة:</strong> الدور النشط حالياً هو{' '}
               <span className="font-semibold">{activeRole}</span>. حد الاعتماد المزدوج:{' '}
               <span className="font-mono-num font-semibold">
                 {formatMinorEgp(
@@ -1044,7 +1438,7 @@ export const IncomeExpensesScreen: React.FC<{
             {pendingApprovals.map((item) => (
               <div
                 key={item.id}
-                className="p-5 flex flex-wrap items-center justify-between gap-4"
+                className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
               >
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -1069,11 +1463,11 @@ export const IncomeExpensesScreen: React.FC<{
                     {item.supplierName ? ` · المورد: ${item.supplierName}` : ''}
                   </div>
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => handleApprovePending(item.id)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 whitespace-nowrap"
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 whitespace-nowrap"
                   >
                     <CheckCircle2 className="w-4 h-4" />
                     <span>اعتماد وترحيل</span>
@@ -1085,7 +1479,7 @@ export const IncomeExpensesScreen: React.FC<{
                       setRejectReason('');
                       setRejectError(null);
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 text-rose-700 text-xs font-semibold rounded-lg hover:bg-rose-50 whitespace-nowrap"
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-slate-200 text-rose-700 text-xs font-semibold rounded-lg hover:bg-rose-50 whitespace-nowrap"
                   >
                     <XCircle className="w-4 h-4" />
                     <span>رفض</span>
@@ -1111,36 +1505,36 @@ export const IncomeExpensesScreen: React.FC<{
                 type="text"
                 value={budgetYear}
                 onChange={(e) => setBudgetYear(e.target.value)}
-                className="w-24 px-3 py-1.5 bg-white border border-slate-200 rounded-lg font-mono-num text-sm"
+                className="w-24 px-3 py-2 bg-white border border-slate-200 rounded-lg font-mono-num text-sm"
               />
             </div>
             <button
               type="button"
               onClick={() => openBudgetModal()}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800"
             >
               <Plus className="w-4 h-4" />
               <span>إضافة بند ميزانية</span>
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs text-slate-500">إجمالي الميزانية المخططة</div>
-              <div className="font-mono-num text-xl font-semibold text-slate-900 mt-1">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-slate-500">إجمالي الميزانية المخططة</div>
+              <div className="font-mono-num text-base sm:text-xl font-semibold text-slate-900 mt-1 truncate">
                 {formatMinorEgp(budgetSummary.totalPlannedMinor)}
               </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs text-slate-500">المصروف الفعلي المرحّل</div>
-              <div className="font-mono-num text-xl font-semibold text-teal-800 mt-1">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-slate-500">المصروف الفعلي المرحّل</div>
+              <div className="font-mono-num text-base sm:text-xl font-semibold text-teal-800 mt-1 truncate">
                 {formatMinorEgp(budgetSummary.totalActualMinor)}
               </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs text-slate-500">صافي الانحراف (المتبقي)</div>
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-slate-500">صافي الانحراف (المتبقي)</div>
               <div
-                className={`font-mono-num text-xl font-semibold mt-1 ${
+                className={`font-mono-num text-base sm:text-xl font-semibold mt-1 truncate ${
                   budgetSummary.totalVarianceMinor < 0
                     ? 'text-rose-700'
                     : 'text-emerald-700'
@@ -1149,13 +1543,13 @@ export const IncomeExpensesScreen: React.FC<{
                 {formatMinorEgp(budgetSummary.totalVarianceMinor)}
               </div>
             </div>
-            <div className="bg-white border border-slate-200 rounded-xl p-4">
-              <div className="text-xs text-slate-500">نسبة التنفيذ والتنبيهات</div>
-              <div className="font-mono-num text-xl font-semibold text-slate-900 mt-1">
+            <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 min-w-0">
+              <div className="text-[11px] sm:text-xs text-slate-500">نسبة التنفيذ</div>
+              <div className="font-mono-num text-base sm:text-xl font-semibold text-slate-900 mt-1">
                 {budgetSummary.utilizationPct.toFixed(1)}%
               </div>
-              <div className="text-xs text-slate-500 mt-0.5">
-                {budgetSummary.overrunCount} تجاوز / غير مدرج · {budgetSummary.warningCount} تحذير (&ge; 85%)
+              <div className="text-[11px] text-slate-500 mt-0.5 truncate">
+                {budgetSummary.overrunCount} تجاوز · {budgetSummary.warningCount} تحذير
               </div>
             </div>
           </div>
@@ -1189,14 +1583,14 @@ export const IncomeExpensesScreen: React.FC<{
                             <div className="text-xs text-slate-500">{row.notes}</div>
                           )}
                         </td>
-                        <td className="py-3 px-4 font-mono-num">
+                        <td className="py-3 px-4 font-mono-num whitespace-nowrap">
                           {formatMinorEgp(row.plannedMinor)}
                         </td>
-                        <td className="py-3 px-4 font-mono-num font-semibold text-slate-900">
+                        <td className="py-3 px-4 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
                           {formatMinorEgp(row.actualMinor)}
                         </td>
                         <td
-                          className={`py-3 px-4 font-mono-num font-semibold ${
+                          className={`py-3 px-4 font-mono-num font-semibold whitespace-nowrap ${
                             row.varianceMinor < 0
                               ? 'text-rose-700'
                               : 'text-emerald-700'
@@ -1204,10 +1598,10 @@ export const IncomeExpensesScreen: React.FC<{
                         >
                           {formatMinorEgp(row.varianceMinor)}
                         </td>
-                        <td className="py-3 px-4 font-mono-num text-xs">
+                        <td className="py-3 px-4 font-mono-num text-xs whitespace-nowrap">
                           {row.utilizationPct.toFixed(1)}%
                         </td>
-                        <td className="py-3 px-4 text-xs font-semibold">
+                        <td className="py-3 px-4 text-xs font-semibold whitespace-nowrap">
                           <span
                             className={
                               row.status === 'overrun' || row.status === 'unbudgeted'
@@ -1226,7 +1620,7 @@ export const IncomeExpensesScreen: React.FC<{
                                   : 'ضمن الميزانية'}
                           </span>
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 whitespace-nowrap">
                           {existingLine ? (
                             <div className="flex items-center gap-2 text-xs">
                               <button
@@ -1284,17 +1678,17 @@ export const IncomeExpensesScreen: React.FC<{
 
       {/* Add Entry Modal */}
       {modalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
             onSubmit={handleSave}
-            className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4 max-h-[90vh] overflow-y-auto"
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-4 sm:p-6 space-y-4 max-h-[90vh] overflow-y-auto"
           >
             <div>
               <h2 className="font-display text-lg font-bold text-slate-900">
-                تسجيل إيراد أو مصروف جديد (تجريبي)
+                تسجيل إيراد أو مصروف جديد
               </h2>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                بعد الترحيل لا يمكن تعديل القيد مباشرة — يمكن فقط إصدار قيد عكسي/تسوية.
+                أي تصحيح أو حذف لاحق يتم عبر رئيس اتحاد الملاك تحت رقابة أمين الصندوق وعضو مجلس الإدارة.
               </p>
             </div>
 
@@ -1305,7 +1699,7 @@ export const IncomeExpensesScreen: React.FC<{
             )}
 
             <div className="space-y-3 text-xs">
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1">
                   <span className="text-slate-600">النوع</span>
                   <select
@@ -1313,7 +1707,7 @@ export const IncomeExpensesScreen: React.FC<{
                     onChange={(e) =>
                       setType(e.target.value as ExpenseIncomeEntry['type'])
                     }
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white"
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
                   >
                     <option value="مصروف">مصروف</option>
                     <option value="إيراد متنوع">إيراد متنوع</option>
@@ -1326,7 +1720,7 @@ export const IncomeExpensesScreen: React.FC<{
                     onChange={(e) =>
                       setAccountId(e.target.value as FinancialAccountId)
                     }
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm bg-white"
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
                   >
                     <option value="cash">الصندوق النقدي</option>
                     <option value="bank">الحساب البنكي الجاري</option>
@@ -1342,7 +1736,7 @@ export const IncomeExpensesScreen: React.FC<{
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1">
                   <span className="text-slate-600">البند</span>
                   <input
@@ -1350,7 +1744,7 @@ export const IncomeExpensesScreen: React.FC<{
                     required
                     value={category}
                     onChange={(e) => setCategory(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
                   />
                 </label>
                 <label className="space-y-1">
@@ -1360,7 +1754,7 @@ export const IncomeExpensesScreen: React.FC<{
                     required
                     value={entryDate}
                     onChange={(e) => setEntryDate(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
                   />
                 </label>
               </div>
@@ -1372,19 +1766,20 @@ export const IncomeExpensesScreen: React.FC<{
                   required
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
                 />
               </label>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <label className="space-y-1">
-                  <span className="text-slate-600">المبلغ (ج.م — حتى خانتين)</span>
+                  <span className="text-slate-600">المبلغ (ج.م)</span>
                   <input
                     type="number"
                     step="0.01"
+                    required
                     value={amountInput}
                     onChange={(e) => setAmountInput(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
                   />
                 </label>
                 <label className="space-y-1">
@@ -1393,7 +1788,7 @@ export const IncomeExpensesScreen: React.FC<{
                     type="text"
                     value={supplierName}
                     onChange={(e) => setSupplierName(e.target.value)}
-                    className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
                   />
                 </label>
               </div>
@@ -1415,32 +1810,30 @@ export const IncomeExpensesScreen: React.FC<{
                       checked={authorizeBankOverdraft}
                       onChange={(e) => setAuthorizeBankOverdraft(e.target.checked)}
                     />
-                    <span>
-                      أقر بتفويض السحب على المكشوف بصفتي: {activeRole}
-                    </span>
+                    <span>أقر بتفويض السحب على المكشوف بصفتي: {activeRole}</span>
                   </label>
                   <input
                     type="text"
                     value={overdraftReason}
                     onChange={(e) => setOverdraftReason(e.target.value)}
                     placeholder="اكتب سبب السحب على المكشوف (إلزامي)..."
-                    className="w-full px-3 py-1.5 bg-white border border-amber-300 rounded-md text-xs"
+                    className="w-full px-3 py-2 bg-white border border-amber-300 rounded-md text-xs"
                   />
                 </div>
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setModalOpen(false)}
-                className="px-4 py-2 border border-slate-200 rounded-lg text-sm text-slate-700"
+                className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700"
               >
                 إلغاء
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 bg-teal-700 text-white rounded-lg text-sm font-medium hover:bg-teal-800"
+                className="px-4 py-2.5 bg-teal-700 text-white rounded-lg text-sm font-medium hover:bg-teal-800"
               >
                 {willQueueForApproval ? 'إرسال للاعتماد' : 'ترحيل القيد'}
               </button>
@@ -1449,17 +1842,157 @@ export const IncomeExpensesScreen: React.FC<{
         </div>
       )}
 
-      {/* Reversal / Adjustment Modal (DEF-ACC-007) */}
-      {reversingEntry && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+      {/* President Correction Modal (Under Treasurer & Board Oversight) */}
+      {correctingEntry && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
-            onSubmit={handleConfirmReversal}
-            className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4"
+            onSubmit={handleSaveCorrection}
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
             <div>
-              <div className="text-[11px] font-semibold text-amber-800">
-                DEMO / NON-PRODUCTION REVERSAL WORKFLOW
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                تصحيح بيانات الحركة ({correctingEntry.reference})
+              </h2>
+              <p className="text-xs text-slate-600 mt-0.5">
+                سيتم توثيق الحالة قبل وبعد التصحيح وإرسالها لرقابة أمين الصندوق وعضو مجلس الإدارة.
+              </p>
+            </div>
+            {corrError && (
+              <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+                {corrError}
               </div>
+            )}
+            <div className="space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-slate-600">البند</span>
+                  <input
+                    type="text"
+                    required
+                    value={corrCategory}
+                    onChange={(e) => setCorrCategory(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-600">الحساب</span>
+                  <select
+                    value={corrAccountId}
+                    onChange={(e) => setCorrAccountId(e.target.value as FinancialAccountId)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
+                  >
+                    <option value="cash">الصندوق النقدي</option>
+                    <option value="bank">الحساب البنكي الجاري</option>
+                    <option value="reserve">حساب الاحتياطي</option>
+                  </select>
+                </label>
+              </div>
+              <label className="block space-y-1">
+                <span className="text-slate-600">البيان</span>
+                <input
+                  type="text"
+                  required
+                  value={corrDescription}
+                  onChange={(e) => setCorrDescription(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-slate-600">المبلغ (ج.م)</span>
+                  <input
+                    type="number"
+                    step="0.01"
+                    required
+                    value={corrAmount}
+                    onChange={(e) => setCorrAmount(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  />
+                </label>
+                <label className="space-y-1">
+                  <span className="text-slate-600">التاريخ</span>
+                  <input
+                    type="date"
+                    required
+                    value={corrDate}
+                    onChange={(e) => setCorrDate(e.target.value)}
+                    className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  />
+                </label>
+              </div>
+              <label className="block space-y-1">
+                <span className="text-slate-600">المورد (اختياري)</span>
+                <input
+                  type="text"
+                  value={corrSupplier}
+                  onChange={(e) => setCorrSupplier(e.target.value)}
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-700 font-semibold flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-teal-700" />
+                  <span>سبب التصحيح (للرقابة) *</span>
+                </span>
+                <input
+                  type="text"
+                  required
+                  value={corrReason}
+                  onChange={(e) => setCorrReason(e.target.value)}
+                  placeholder="مثال: تصحيح رقم الفاتورة بعد المطابقة"
+                  className="w-full px-3 py-2.5 border border-slate-300 rounded-lg text-sm"
+                />
+              </label>
+            </div>
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setCorrectingEntry(null)}
+                className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2.5 bg-teal-700 text-white rounded-lg text-sm font-semibold hover:bg-teal-800"
+              >
+                حفظ التصحيح تحت الرقابة
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {deletingEntry && onPresidentDeleteEntry && (
+        <PresidentReasonModal
+          title={`حذف الحركة (${deletingEntry.reference})`}
+          description={`سيتم حذف الحركة "${deletingEntry.description}" بقيمة ${formatEgp(deletingEntry.amountEgp)} وتحديث رصيد الحساب مع توثيق النسخة الأصلية لرقابة أمين الصندوق وعضو مجلس الإدارة.`}
+          confirmLabel="تأكيد الحذف تحت الرقابة"
+          variant="danger"
+          onCancel={() => setDeletingEntry(null)}
+          onConfirm={(reason) => {
+            const res = onPresidentDeleteEntry(deletingEntry.id, reason);
+            if (!res.ok) return res.error ?? 'تعذر الحذف.';
+            setActionBanner(`تم حذف الحركة ${deletingEntry.reference} وتسجيل الإجراء في سجل الرقابة.`);
+            setDeletingEntry(null);
+            return null;
+          }}
+        />
+      )}
+
+      {/* Reversal / Adjustment Modal (DEF-ACC-007) */}
+      {reversingEntry && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
+          <form
+            onSubmit={handleConfirmReversal}
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
+          >
+            <div>
+              {!isLiveMode && (
+                <div className="text-[11px] font-semibold text-amber-800">
+                  DEMO / NON-PRODUCTION REVERSAL WORKFLOW
+                </div>
+              )}
               <h2 className="font-display text-lg font-bold text-slate-900 mt-0.5">
                 عكس / تسوية قيد مرحّل ({reversingEntry.reference})
               </h2>
@@ -1483,7 +2016,7 @@ export const IncomeExpensesScreen: React.FC<{
                   value={reversalReason}
                   onChange={(e) => setReversalReason(e.target.value)}
                   placeholder="مثال: تصحيح مبلغ فاتورة الصيانة بعد المراجعة"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
                 />
               </label>
 
@@ -1494,7 +2027,7 @@ export const IncomeExpensesScreen: React.FC<{
                   required
                   value={reversalDate}
                   onChange={(e) => setReversalDate(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
                 />
               </label>
 
@@ -1516,7 +2049,7 @@ export const IncomeExpensesScreen: React.FC<{
                       step="0.01"
                       value={replacementAmountInput}
                       onChange={(e) => setReplacementAmountInput(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm font-mono-num"
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm font-mono-num"
                     />
                   </label>
                   <label className="block space-y-1">
@@ -1525,37 +2058,38 @@ export const IncomeExpensesScreen: React.FC<{
                       type="text"
                       value={replacementDescription}
                       onChange={(e) => setReplacementDescription(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-sm"
+                      className="w-full px-3 py-2 bg-white border border-slate-200 rounded-lg text-sm"
                     />
                   </label>
                 </div>
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-2">
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2 pt-2">
               <button
                 type="button"
                 onClick={() => setReversingEntry(null)}
-                className="px-4 py-2 border border-slate-200 rounded-lg text-sm text-slate-700"
+                className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700"
               >
                 إلغاء
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 bg-amber-700 text-white rounded-lg text-sm font-medium hover:bg-amber-800"
+                className="px-4 py-2.5 bg-amber-700 text-white rounded-lg text-sm font-medium hover:bg-amber-800"
               >
-                تنفيذ العكس التجريبي
+                تنفيذ العكس
               </button>
             </div>
           </form>
         </div>
       )}
+
       {/* Reject Pending Expense Modal (EXP-002) */}
       {rejectingEntry && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
             onSubmit={handleConfirmRejectPending}
-            className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4"
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
             <div>
               <h2 className="font-display text-lg font-bold text-slate-900">
@@ -1578,20 +2112,20 @@ export const IncomeExpensesScreen: React.FC<{
                 value={rejectReason}
                 onChange={(e) => setRejectReason(e.target.value)}
                 placeholder="مثال: يتطلب عرض سعر إضافي قبل الاعتماد"
-                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
               />
             </label>
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setRejectingEntry(null)}
-                className="px-4 py-2 border border-slate-200 rounded-lg text-sm text-slate-700"
+                className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700"
               >
                 إلغاء
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 bg-rose-700 text-white rounded-lg text-sm font-medium hover:bg-rose-800"
+                className="px-4 py-2.5 bg-rose-700 text-white rounded-lg text-sm font-medium hover:bg-rose-800"
               >
                 تأكيد الرفض
               </button>
@@ -1602,10 +2136,10 @@ export const IncomeExpensesScreen: React.FC<{
 
       {/* Add/Edit Budget Line Modal (BUD-001) */}
       {budgetModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
             onSubmit={handleSaveBudgetLine}
-            className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4"
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
             <h2 className="font-display text-lg font-bold text-slate-900">
               {editingBudgetId ? 'تعديل بند ميزانية' : 'إضافة بند ميزانية جديد'} ({budgetYear})
@@ -1624,7 +2158,7 @@ export const IncomeExpensesScreen: React.FC<{
                   value={budgetCategory}
                   onChange={(e) => setBudgetCategory(e.target.value)}
                   placeholder="مثال: صيانة مصاعد"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
                 />
               </label>
               <label className="block space-y-1">
@@ -1635,7 +2169,7 @@ export const IncomeExpensesScreen: React.FC<{
                   required
                   value={budgetPlannedInput}
                   onChange={(e) => setBudgetPlannedInput(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
                 />
               </label>
               <label className="block space-y-1">
@@ -1644,21 +2178,21 @@ export const IncomeExpensesScreen: React.FC<{
                   type="text"
                   value={budgetNotes}
                   onChange={(e) => setBudgetNotes(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
                 />
               </label>
             </div>
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setBudgetModalOpen(false)}
-                className="px-4 py-2 border border-slate-200 rounded-lg text-sm text-slate-700"
+                className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700"
               >
                 إلغاء
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 bg-teal-700 text-white rounded-lg text-sm font-medium hover:bg-teal-800"
+                className="px-4 py-2.5 bg-teal-700 text-white rounded-lg text-sm font-medium hover:bg-teal-800"
               >
                 حفظ البند
               </button>
@@ -1672,6 +2206,8 @@ export const IncomeExpensesScreen: React.FC<{
 
 export const PaymentsScreen: React.FC<{
   building: BuildingData;
+  activeRole: DemoRole;
+  isLiveMode?: boolean;
   onApproveSubmissionDemo: (submissionId: string) => ActionOutcome;
   onRejectSubmissionDemo: (submissionId: string, reason: string) => void;
   onReverseReceipt: (payload: {
@@ -1679,15 +2215,23 @@ export const PaymentsScreen: React.FC<{
     reason: string;
     date?: string;
   }) => ActionOutcome;
+  onPresidentDeleteSubmission?: (submissionId: string, reason: string) => ActionOutcome;
+  onPresidentDeleteReceipt?: (receiptId: string, reason: string) => ActionOutcome;
 }> = ({
   building,
+  activeRole,
+  isLiveMode = false,
   onApproveSubmissionDemo,
   onRejectSubmissionDemo,
   onReverseReceipt,
+  onPresidentDeleteSubmission,
+  onPresidentDeleteReceipt,
 }) => {
+  const isPresident = activeRole === 'رئيس اتحاد الملاك';
   const [previewReceipt, setPreviewReceipt] = useState<Receipt | null>(null);
   const [tab, setTab] = useState<'submissions' | 'receipts'>('submissions');
   const [actionError, setActionError] = useState<string | null>(null);
+  const [actionBanner, setActionBanner] = useState<string | null>(null);
   const [reversingReceipt, setReversingReceipt] = useState<Receipt | null>(null);
   const [receiptReversalReason, setReceiptReversalReason] = useState('');
   const [receiptReversalDate, setReceiptReversalDate] = useState(
@@ -1696,6 +2240,8 @@ export const PaymentsScreen: React.FC<{
   const [receiptReversalError, setReceiptReversalError] = useState<string | null>(
     null
   );
+  const [deletingSubmission, setDeletingSubmission] = useState<PaymentSubmission | null>(null);
+  const [deletingReceipt, setDeletingReceipt] = useState<Receipt | null>(null);
 
   const pendingCount = building.paymentSubmissions.filter(
     (s) => s.status === 'قيد المراجعة'
@@ -1710,17 +2256,17 @@ export const PaymentsScreen: React.FC<{
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="space-y-5 sm:space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
             الإيصالات وطلبات السداد
           </h1>
-          <p className="text-sm text-slate-600 mt-1">
-            مراجعة طلبات السداد وإصدار الإيصالات بتسلسل متصل غير قابل لإعادة الاستخدام لكل عقار وسنة مالية (DEMO فقط).
+          <p className="text-xs sm:text-sm text-slate-600 mt-1">
+            مراجعة طلبات السداد وإصدار الإيصالات بتسلسل متصل غير قابل لإعادة الاستخدام لكل عقار وسنة مالية.
           </p>
         </div>
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg overflow-x-auto max-w-full">
           <button
             type="button"
             onClick={() => setTab('submissions')}
@@ -1746,6 +2292,19 @@ export const PaymentsScreen: React.FC<{
         </div>
       </div>
 
+      {actionBanner && (
+        <div className="px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center justify-between gap-3">
+          <span>{actionBanner}</span>
+          <button
+            type="button"
+            onClick={() => setActionBanner(null)}
+            className="font-semibold text-emerald-800 hover:underline shrink-0"
+          >
+            إخفاء
+          </button>
+        </div>
+      )}
+
       {actionError && (
         <div className="px-4 py-3 bg-rose-50 border border-rose-200 rounded-xl text-sm text-rose-900">
           {actionError}
@@ -1760,7 +2319,7 @@ export const PaymentsScreen: React.FC<{
             return (
               <div
                 key={sub.id}
-                className="p-5 flex flex-wrap items-center justify-between gap-4"
+                className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
               >
                 <div className="space-y-1 min-w-0">
                   <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -1782,30 +2341,30 @@ export const PaymentsScreen: React.FC<{
                   </div>
                   {sub.rejectionReason && (
                     <div className="text-xs text-rose-700">
-                      سبب الرفض التجريبي: {sub.rejectionReason}
+                      سبب الرفض: {sub.rejectionReason}
                     </div>
                   )}
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {sub.status === 'قيد المراجعة' ? (
                     <>
                       <button
                         type="button"
                         onClick={() => handleApprove(sub.id)}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 whitespace-nowrap"
+                        className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 whitespace-nowrap"
                       >
                         <CheckCircle2 className="w-4 h-4" />
-                        <span>اعتماد تجريبي وإصدار إيصال</span>
+                        <span>اعتماد وإصدار إيصال</span>
                       </button>
                       <button
                         type="button"
                         onClick={() =>
                           onRejectSubmissionDemo(
                             sub.id,
-                            'مراجعة المرجع البنكي غير مطابقة (تجريبي)'
+                            'مراجعة المرجع البنكي غير مطابقة'
                           )
                         }
-                        className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 text-rose-700 text-xs font-semibold rounded-lg hover:bg-rose-50 whitespace-nowrap"
+                        className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 border border-slate-200 text-rose-700 text-xs font-semibold rounded-lg hover:bg-rose-50 whitespace-nowrap"
                       >
                         <XCircle className="w-4 h-4" />
                         <span>رفض</span>
@@ -1819,13 +2378,28 @@ export const PaymentsScreen: React.FC<{
                           : 'text-rose-700'
                       }`}
                     >
-                      {sub.status} (تجريبي)
+                      {sub.status}
                     </span>
+                  )}
+                  {isPresident && onPresidentDeleteSubmission && (
+                    <button
+                      type="button"
+                      onClick={() => setDeletingSubmission(sub)}
+                      className="inline-flex items-center gap-1 px-2.5 py-2 border border-rose-200 bg-rose-50 text-rose-700 text-xs font-semibold rounded-lg hover:bg-rose-100"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>حذف</span>
+                    </button>
                   )}
                 </div>
               </div>
             );
           })}
+          {building.paymentSubmissions.length === 0 && (
+            <div className="p-10 text-center text-sm text-slate-500">
+              لا توجد طلبات سداد مرسلة من السكان حتى الآن.
+            </div>
+          )}
         </div>
       ) : (
         <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
@@ -1838,7 +2412,7 @@ export const PaymentsScreen: React.FC<{
                   <th className="py-3 px-4">الوحدة / المالك</th>
                   <th className="py-3 px-4">الطريقة / الحساب</th>
                   <th className="py-3 px-4">المبلغ</th>
-                  <th className="py-3 px-4">معاينة / عكس</th>
+                  <th className="py-3 px-4">إجراء</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -1858,7 +2432,7 @@ export const PaymentsScreen: React.FC<{
                             : 'hover:bg-slate-50'
                       }
                     >
-                      <td className="py-3 px-4 font-mono-num font-semibold text-slate-900">
+                      <td className="py-3 px-4 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
                         <div>{r.receiptNumber}</div>
                         {isReversal && (
                           <div className="text-[11px] text-rose-700 font-medium">
@@ -1871,10 +2445,10 @@ export const PaymentsScreen: React.FC<{
                           </div>
                         )}
                       </td>
-                      <td className="py-3 px-4 font-mono-num text-xs text-slate-600">
+                      <td className="py-3 px-4 font-mono-num text-xs text-slate-600 whitespace-nowrap">
                         {r.issuedAt}
                       </td>
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <span className="font-mono-num font-semibold">
                           {unit?.code ?? r.unitId}
                         </span>{' '}
@@ -1885,18 +2459,18 @@ export const PaymentsScreen: React.FC<{
                           </div>
                         )}
                       </td>
-                      <td className="py-3 px-4 text-xs text-slate-600">
+                      <td className="py-3 px-4 text-xs text-slate-600 whitespace-nowrap">
                         {r.method} · {building.accountMeta[r.accountId].label}
                       </td>
                       <td
-                        className={`py-3 px-4 font-mono-num font-semibold ${
+                        className={`py-3 px-4 font-mono-num font-semibold whitespace-nowrap ${
                           isReversal ? 'text-rose-700' : 'text-emerald-700'
                         }`}
                       >
                         {isReversal ? '−' : '+'}
                         {formatEgp(r.amountEgp)}
                       </td>
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 whitespace-nowrap">
                         <div className="flex items-center gap-3">
                           <button
                             type="button"
@@ -1917,7 +2491,17 @@ export const PaymentsScreen: React.FC<{
                               className="inline-flex items-center gap-1 text-xs font-medium text-amber-800 hover:underline whitespace-nowrap"
                             >
                               <RotateCcw className="w-3.5 h-3.5" />
-                              <span>عكس إيصال (تجريبي)</span>
+                              <span>عكس إيصال</span>
+                            </button>
+                          )}
+                          {isPresident && onPresidentDeleteReceipt && (
+                            <button
+                              type="button"
+                              onClick={() => setDeletingReceipt(r)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-rose-700 hover:underline whitespace-nowrap"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              <span>حذف</span>
                             </button>
                           )}
                         </div>
@@ -1925,14 +2509,55 @@ export const PaymentsScreen: React.FC<{
                     </tr>
                   );
                 })}
+                {building.receipts.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="py-10 text-center text-slate-500 text-sm">
+                      لم تصدر أي إيصالات سداد بعد.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         </div>
       )}
 
+      {deletingSubmission && onPresidentDeleteSubmission && (
+        <PresidentReasonModal
+          title={`حذف طلب السداد (${deletingSubmission.referenceNumber})`}
+          description="سيتم حذف طلب السداد وتوثيق النسخة الأصلية في سجل رقابة أمين الصندوق وعضو مجلس الإدارة."
+          confirmLabel="تأكيد الحذف تحت الرقابة"
+          variant="danger"
+          onCancel={() => setDeletingSubmission(null)}
+          onConfirm={(reason) => {
+            const res = onPresidentDeleteSubmission(deletingSubmission.id, reason);
+            if (!res.ok) return res.error ?? 'تعذر حذف طلب السداد.';
+            setActionBanner('تم حذف طلب السداد وتسجيل الإجراء في سجل الرقابة.');
+            setDeletingSubmission(null);
+            return null;
+          }}
+        />
+      )}
+
+      {deletingReceipt && onPresidentDeleteReceipt && (
+        <PresidentReasonModal
+          title={`حذف الإيصال (${deletingReceipt.receiptNumber})`}
+          description={`سيتم حذف الإيصال بقيمة ${formatEgp(deletingReceipt.amountEgp)} وإعادة احتساب رصيد الوحدة والحساب المالي مع توثيق النسخة الأصلية لرقابة أمين الصندوق وعضو مجلس الإدارة.`}
+          confirmLabel="تأكيد الحذف تحت الرقابة"
+          variant="danger"
+          onCancel={() => setDeletingReceipt(null)}
+          onConfirm={(reason) => {
+            const res = onPresidentDeleteReceipt(deletingReceipt.id, reason);
+            if (!res.ok) return res.error ?? 'تعذر حذف الإيصال.';
+            setActionBanner(`تم حذف الإيصال ${deletingReceipt.receiptNumber} وتسجيل الإجراء في سجل الرقابة.`);
+            setDeletingReceipt(null);
+            return null;
+          }}
+        />
+      )}
+
       {reversingReceipt && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -1948,12 +2573,14 @@ export const PaymentsScreen: React.FC<{
               }
               setReversingReceipt(null);
             }}
-            className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4"
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4"
           >
             <div>
-              <div className="text-[11px] font-semibold text-amber-800">
-                DEMO / NON-PRODUCTION RECEIPT REVERSAL (RCP-003)
-              </div>
+              {!isLiveMode && (
+                <div className="text-[11px] font-semibold text-amber-800">
+                  DEMO / NON-PRODUCTION RECEIPT REVERSAL
+                </div>
+              )}
               <h2 className="font-display text-lg font-bold text-slate-900 mt-0.5">
                 عكس إيصال سداد ({reversingReceipt.receiptNumber})
               </h2>
@@ -1975,7 +2602,7 @@ export const PaymentsScreen: React.FC<{
                   value={receiptReversalReason}
                   onChange={(e) => setReceiptReversalReason(e.target.value)}
                   placeholder="مثال: تحويل بنكي مرتجع أو تكرار إدخال إيصال"
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm"
                 />
               </label>
               <label className="block space-y-1">
@@ -1985,21 +2612,21 @@ export const PaymentsScreen: React.FC<{
                   required
                   value={receiptReversalDate}
                   onChange={(e) => setReceiptReversalDate(e.target.value)}
-                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
+                  className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm font-mono-num"
                 />
               </label>
             </div>
-            <div className="flex items-center justify-end gap-2">
+            <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => setReversingReceipt(null)}
-                className="px-4 py-2 border border-slate-200 rounded-lg text-sm text-slate-700"
+                className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700"
               >
                 إلغاء
               </button>
               <button
                 type="submit"
-                className="px-4 py-2 bg-amber-700 text-white rounded-lg text-sm font-medium hover:bg-amber-800"
+                className="px-4 py-2.5 bg-amber-700 text-white rounded-lg text-sm font-medium hover:bg-amber-800"
               >
                 تأكيد عكس الإيصال
               </button>
@@ -2009,13 +2636,15 @@ export const PaymentsScreen: React.FC<{
       )}
 
       {previewReceipt && (
-        <div className="print-modal-backdrop fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="print-modal-content bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4">
+        <div className="print-modal-backdrop fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-3 sm:p-4">
+          <div className="print-modal-content bg-white border border-slate-200 rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto p-4 sm:p-6 space-y-4">
             <div className="flex items-start justify-between border-b border-slate-200 pb-3">
               <div>
-                <div className="text-[11px] font-semibold text-amber-800">
-                  DEMO / NON-PRODUCTION RECEIPT PREVIEW
-                </div>
+                {!isLiveMode && (
+                  <div className="text-[11px] font-semibold text-amber-800">
+                    DEMO / NON-PRODUCTION RECEIPT PREVIEW
+                  </div>
+                )}
                 <h2 className="font-display text-lg font-bold text-slate-900 mt-1">
                   إيصال استلام نقدية / سداد اشتراك
                 </h2>
@@ -2026,35 +2655,35 @@ export const PaymentsScreen: React.FC<{
             </div>
 
             <dl className="divide-y divide-slate-100 text-sm">
-              <div className="py-2 flex justify-between">
+              <div className="py-2 flex justify-between gap-2">
                 <dt className="text-slate-500">العقار</dt>
-                <dd className="font-medium text-slate-900">{building.name}</dd>
+                <dd className="font-medium text-slate-900 text-left">{building.name}</dd>
               </div>
-              <div className="py-2 flex justify-between">
+              <div className="py-2 flex justify-between gap-2">
                 <dt className="text-slate-500">الوحدة</dt>
                 <dd className="font-mono-num font-semibold">
                   {building.units.find((u) => u.id === previewReceipt.unitId)?.code}
                 </dd>
               </div>
-              <div className="py-2 flex justify-between">
+              <div className="py-2 flex justify-between gap-2">
                 <dt className="text-slate-500">المالك</dt>
-                <dd>
+                <dd className="text-left">
                   {building.people.find((p) => p.id === previewReceipt.ownerId)?.name}
                 </dd>
               </div>
-              <div className="py-2 flex justify-between">
+              <div className="py-2 flex justify-between gap-2">
                 <dt className="text-slate-500">تاريخ الإصدار</dt>
                 <dd className="font-mono-num">{previewReceipt.issuedAt}</dd>
               </div>
-              <div className="py-2 flex justify-between">
+              <div className="py-2 flex justify-between gap-2">
                 <dt className="text-slate-500">الفترة المغطاة</dt>
                 <dd className="font-mono-num">{previewReceipt.period}</dd>
               </div>
-              <div className="py-2 flex justify-between">
+              <div className="py-2 flex justify-between gap-2">
                 <dt className="text-slate-500">وسيلة السداد</dt>
                 <dd>{previewReceipt.method}</dd>
               </div>
-              <div className="py-2 flex justify-between font-bold text-base">
+              <div className="py-2 flex justify-between gap-2 font-bold text-base">
                 <dt className="text-slate-700">المبلغ المستلم</dt>
                 <dd className="font-mono-num text-teal-800">
                   {formatEgp(previewReceipt.amountEgp)}

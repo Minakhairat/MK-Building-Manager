@@ -216,11 +216,64 @@ export interface DemoAuditEvent {
     | 'BUDGET_LINE_DELETED'
     | 'OVERDRAFT_POLICY_UPDATED'
     | 'APPROVAL_POLICY_UPDATED'
-    | 'AUTO_APPLY_CREDIT_UPDATED';
+    | 'AUTO_APPLY_CREDIT_UPDATED'
+    | 'PRESIDENT_OVERSIGHT_EDIT'
+    | 'PRESIDENT_OVERSIGHT_DELETE'
+    | 'OVERSIGHT_REVIEWED'
+    | 'OVERSIGHT_ROLLED_BACK';
   targetEntityId: string;
   reason?: string;
   details: string;
   demoOnly: true;
+}
+
+export type OversightEntityType =
+  | 'building'
+  | 'unit'
+  | 'person'
+  | 'charge'
+  | 'assessment_run'
+  | 'income_expense'
+  | 'payment_submission'
+  | 'receipt'
+  | 'account'
+  | 'budget'
+  | 'ticket'
+  | 'supplier'
+  | 'inventory'
+  | 'meeting'
+  | 'invitation'
+  | 'membership';
+
+export type OversightReviewStatus = 'pending' | 'approved' | 'objected';
+
+export interface OversightReviewerDecision {
+  status: OversightReviewStatus;
+  reviewerRole: 'أمين الصندوق' | 'عضو مجلس إدارة';
+  reviewerName?: string;
+  note?: string;
+  reviewedAt?: string;
+}
+
+export interface OversightChangeRecord {
+  id: string;
+  timestamp: string;
+  actorRole: 'رئيس اتحاد الملاك';
+  actorName: string;
+  actionType: 'edit' | 'delete';
+  entityType: OversightEntityType;
+  entityId: string;
+  entityLabel: string;
+  reason: string;
+  summary: string;
+  beforeSnapshot?: unknown;
+  afterSnapshot?: unknown;
+  treasurerReview: OversightReviewerDecision;
+  boardReview: OversightReviewerDecision;
+  rolledBack?: boolean;
+  rolledBackAt?: string;
+  rolledBackByRole?: string;
+  rollbackNote?: string;
 }
 
 export interface MaintenanceTicket {
@@ -321,6 +374,7 @@ export interface BuildingData {
   incomeExpenses: ExpenseIncomeEntry[];
   budgetLines: BudgetLine[];
   auditLog: DemoAuditEvent[];
+  oversightLog?: OversightChangeRecord[];
   tickets: MaintenanceTicket[];
   suppliers: Supplier[];
   inventory: InventoryItem[];
