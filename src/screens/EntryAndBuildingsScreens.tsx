@@ -7,7 +7,8 @@ const ROLES: Array<{ role: DemoRole; desc: string }> = [
   { role: 'رئيس اتحاد الملاك', desc: 'صلاحيات العرض والإدارة والتصويت وإصدار الدعوات' },
   { role: 'أمين الصندوق', desc: 'مراجعة طلبات السداد وإصدار الإيصالات والمصروفات' },
   { role: 'عضو مجلس إدارة', desc: 'متابعة التقارير والصيانة والموردين والجمعية العمومية' },
-  { role: 'مالك وحدة', desc: 'الاطلاع على كشف الحساب المجمّع وتقديم طلبات السداد' },
+  { role: 'مالك وحدة', desc: 'واجهة «ملخصي» المبسطة، كشف الحساب المجمّع، التصويت، وإرسال إثبات السداد' },
+  { role: 'مستأجر', desc: 'مستحقات التشغيل وإيصالاته فقط مع حجب حساب الاحتياطي ومطالبات المالك' },
 ];
 
 export const LoginScreen: React.FC<{
@@ -17,6 +18,8 @@ export const LoginScreen: React.FC<{
   onSelectBuilding: (id: string) => void;
   onSelectRole: (role: DemoRole) => void;
   onEnterApp: () => void;
+  onOpenWizard?: () => void;
+  onOpenJoin?: () => void;
 }> = ({
   buildings,
   activeBuildingId,
@@ -24,6 +27,8 @@ export const LoginScreen: React.FC<{
   onSelectBuilding,
   onSelectRole,
   onEnterApp,
+  onOpenWizard,
+  onOpenJoin,
 }) => {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between p-4 sm:p-8">
@@ -122,16 +127,38 @@ export const LoginScreen: React.FC<{
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-4 pt-4 border-t border-slate-200">
-          <div className="text-xs text-slate-500">
-            18 شاشة تفاعلية جاهزة للاستكشاف · العملة الافتراضية: الجنيه المصري (EGP)
+        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-200">
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenWizard && (
+              <button
+                type="button"
+                onClick={onOpenWizard}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-slate-200 bg-white text-slate-800 text-xs font-semibold rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4 text-teal-700" />
+                <span>إنشاء عمارة جديدة</span>
+              </button>
+            )}
+            {onOpenJoin && (
+              <button
+                type="button"
+                onClick={onOpenJoin}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 border border-slate-200 bg-white text-slate-800 text-xs font-semibold rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0"
+              >
+                <span>الانضمام بكود أو QR</span>
+              </button>
+            )}
           </div>
           <button
             type="button"
             onClick={onEnterApp}
             className="inline-flex items-center gap-2 px-5 py-2.5 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
           >
-            <span>دخول إلى لوحة التحكم التجريبية</span>
+            <span>
+              {activeRole === 'مالك وحدة' || activeRole === 'مستأجر'
+                ? 'دخول إلى واجهة «ملخصي»'
+                : 'دخول إلى لوحة التحكم'}
+            </span>
             <ArrowLeft className="w-4 h-4" />
           </button>
         </div>

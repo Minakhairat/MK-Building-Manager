@@ -5,6 +5,8 @@ import {
   executeApprovePaymentSubmission,
   executeApprovePendingExpense,
   executeCloseFiscalPeriod,
+  executeCreateMemberInvite,
+  executeInitializeOwnerMembership,
   executePostExpense,
   executeRedeemMemberInvite,
   executeReversePayment,
@@ -17,10 +19,12 @@ import type { TenantMemberDoc, TransactionalStore, TxContext } from './types';
  * MK Building Manager — Sovereign Blaze Tenant Cloud Functions v2 Entrypoints
  *
  * Security Invariants Enforced:
+ * - Explicit least-privilege serviceAccount (`mk-tenant-fn-sa`, E1-DEF-004)
  * - enforceAppCheck: true on EVERY callable endpoint
  * - maxInstances: 5 per function (Denial-of-Wallet protection, TM-12)
- * - Strict CORS allowlist via ALLOWED_PWA_ORIGINS env var (never wildcard '*')
+ * - Strict CORS allowlist via ALLOWED_PWA_ORIGINS env var (fail closed if empty)
  * - verifyIdToken(token, true) checking server-side token revocation
+ * - Strict Hub PlatformIdToken iss/aud/sub/email_verified/non-anonymous/1h-lifetime check (E1-DEF-003)
  * - Zero Platform Hub IAM on Tenant Project (exchangePlatformToken signs tenant-locally)
  */
 
@@ -28,18 +32,24 @@ admin.initializeApp();
 const db = admin.firestore();
 const auth = admin.auth();
 
-const ALLOWED_ORIGINS = (process.env.ALLOWED_PWA_ORIGINS ?? 'https://app.mkbuilding.com')
+const TENANT_PROJECT_ID = process.env.GCLOUD_PROJECT ?? process.env.GOOGLE_CLOUD_PROJECT ?? '';
+const TENANT_SERVICE_ACCOUNT = TENANT_PROJECT_ID
+  ? `mk-tenant-fn-sa@${TENANT_PROJECT_ID}.iam.gserviceaccount.com`
+  : undefined;
+
+const ALLOWED_ORIGINS = (process.env.ALLOWED_PWA_ORIGINS ?? '')
   .split(',')
   .map((o) => o.trim())
-  .filter(Boolean);
+  .filter((o) => /^https:\/\/[a-z0-9.-]+(?::\d+)?$/i.test(o));
 
-const HUB_PROJECT_ID = process.env.MK_HUB_PROJECT_ID ?? '';
+const HUB_PROJECT_ID = (process.env.MK_HUB_PROJECT_ID ?? '').trim();
 
 const CALLABLE_OPTS = {
   region: process.env.MK_FUNCTION_REGION ?? 'europe-west3',
+  serviceAccount: TENANT_SERVICE_ACCOUNT,
   enforceAppCheck: true,
   maxInstances: 5,
-  cors: ALLOWED_ORIGINS,
+  cors: ALLOWED_ORIGINS.length > 0 ? ALLOWED_ORIGINS : false,
 };
 
 function createFirestoreTransactionalStore(): TransactionalStore {
@@ -88,9 +98,9 @@ async function requireVerifiedTenantUid(req: CallableRequest): Promise<string> {
   return req.auth.uid;
 }
 
-async function verifyHubPlatformToken(platformIdToken: string): Promise<string> {
+async function verifyHubPlatformToken(platformIdToken: string): Promise<{ uid: string; email?: string }> {
   if (!platformIdToken || !HUB_PROJECT_ID) {
-    throw new HttpsError('invalid-argument', 'Missing platformIdToken or MK_HUB_PROJECT_ID config.');
+    throw new HttpsError('failed-precondition', 'Missing platformIdToken or MK_HUB_PROJECT_ID config.');
   }
   const hubAppName = 'mk-hub-jwt-verifier';
   const hubApp =
@@ -99,12 +109,27 @@ async function verifyHubPlatformToken(platformIdToken: string): Promise<string> 
 
   try {
     const decoded = await hubApp.auth().verifyIdToken(platformIdToken, false);
-    if (decoded.aud !== HUB_PROJECT_ID) {
-      throw new Error('AUDIENCE_MISMATCH');
+    const expectedIss = `https://securetoken.google.com/${HUB_PROJECT_ID}`;
+    const signInProvider = decoded.firebase?.sign_in_provider ?? '';
+    const tokenLifetimeSec = Number(decoded.exp) - Number(decoded.iat);
+
+    // E1-DEF-003: Strict cross-project token assertions (fail closed)
+    if (
+      decoded.iss !== expectedIss ||
+      decoded.aud !== HUB_PROJECT_ID ||
+      !decoded.sub ||
+      decoded.sub !== decoded.uid ||
+      decoded.email_verified !== true ||
+      signInProvider === 'anonymous' ||
+      !Number.isFinite(tokenLifetimeSec) ||
+      tokenLifetimeSec <= 0 ||
+      tokenLifetimeSec > 3600
+    ) {
+      throw new Error('HUB_TOKEN_POLICY_VIOLATION');
     }
-    return decoded.uid;
+    return { uid: decoded.uid, email: decoded.email };
   } catch {
-    throw new HttpsError('unauthenticated', 'Invalid Hub PlatformIdToken.');
+    throw new HttpsError('unauthenticated', 'Invalid or unverified Hub PlatformIdToken.');
   }
 }
 
@@ -114,20 +139,58 @@ async function verifyHubPlatformToken(platformIdToken: string): Promise<string> 
  * verifies active Tenant /members/{globalUid}, and mints a tenant-local custom token with TenantAuth.uid === globalUid.
  */
 export const exchangePlatformToken = onCall(CALLABLE_OPTS, async (req) => {
-  const globalUid = await verifyHubPlatformToken(String(req.data?.platformIdToken ?? ''));
+  const hubUser = await verifyHubPlatformToken(String(req.data?.platformIdToken ?? ''));
 
-  const memberSnap = await db.collection('members').doc(globalUid).get();
+  const memberSnap = await db.collection('members').doc(hubUser.uid).get();
   const member = memberSnap.exists ? (memberSnap.data() as TenantMemberDoc) : null;
   if (!member || member.status !== 'active') {
     throw new HttpsError('permission-denied', 'No active membership in this building.');
   }
 
   // Same-project local signing using Tenant's own mk-tenant-fn-sa (zero Hub IAM required)
-  const tenantCustomToken = await auth.createCustomToken(globalUid, {
+  const tenantCustomToken = await auth.createCustomToken(hubUser.uid, {
     tenantRole: member.role,
     sessionEpoch: member.sessionEpoch,
   });
-  return { tenantCustomToken, uid: globalUid };
+  return { tenantCustomToken, uid: hubUser.uid };
+});
+
+/**
+ * One-time Sovereign Owner Bootstrap (permanently locked after first association_president initialization)
+ */
+export const initializeOwnerMembership = onCall(CALLABLE_OPTS, async (req) => {
+  const hubUser = await verifyHubPlatformToken(String(req.data?.platformIdToken ?? ''));
+  return executeInitializeOwnerMembership(store, {
+    globalUid: hubUser.uid,
+    fullName: String(req.data?.fullName ?? ''),
+    email: hubUser.email,
+  });
+});
+
+/**
+ * Factor 4 Ownership Attestation Endpoint for Hardened Cloud Shell Auto-Pairing.
+ * Returns a tenant-signed JWT proving this deployed project belongs to `TENANT_PROJECT_ID`
+ * and is configured for `HUB_PROJECT_ID`.
+ */
+export const getPairingAttestation = onCall(CALLABLE_OPTS, async (req) => {
+  const challenge = String(req.data?.challenge ?? '').trim();
+  const buildingId = String(req.data?.buildingId ?? '').trim();
+  if (!/^[a-f0-9]{32,128}$/i.test(challenge) || !buildingId || !TENANT_PROJECT_ID || !HUB_PROJECT_ID) {
+    throw new HttpsError('invalid-argument', 'Valid pairing challenge, buildingId, and project configuration required.');
+  }
+  const attestationToken = await auth.createCustomToken(`attest:${buildingId}`, {
+    purpose: 'mk_pairing_attestation',
+    challenge,
+    buildingId,
+    tenantProjectId: TENANT_PROJECT_ID,
+    hubProjectId: HUB_PROJECT_ID,
+    rulesVersion: 'blaze-v1',
+  });
+  return {
+    attestationToken,
+    tenantProjectId: TENANT_PROJECT_ID,
+    serviceAccount: TENANT_SERVICE_ACCOUNT ?? '',
+  };
 });
 
 export const applyAssessmentRun = onCall(CALLABLE_OPTS, async (req) => {
@@ -208,11 +271,23 @@ export const closeFiscalPeriod = onCall(CALLABLE_OPTS, async (req) => {
   });
 });
 
+export const createMemberInvite = onCall(CALLABLE_OPTS, async (req) => {
+  const actorUid = await requireVerifiedTenantUid(req);
+  return executeCreateMemberInvite(store, {
+    actorUid,
+    intendedRole: req.data?.intendedRole,
+    unitIds: Array.isArray(req.data?.unitIds) ? req.data.unitIds.map(String) : [],
+    maxUses: req.data?.maxUses !== undefined ? Number(req.data.maxUses) : undefined,
+    ttlHours: req.data?.ttlHours !== undefined ? Number(req.data.ttlHours) : undefined,
+    requiresAdminApproval: Boolean(req.data?.requiresAdminApproval),
+  });
+});
+
 export const redeemMemberInvite = onCall(CALLABLE_OPTS, async (req) => {
   // New invitees authenticate with their verified Hub PlatformIdToken before first tenant sign-in
-  const globalUid = await verifyHubPlatformToken(String(req.data?.platformIdToken ?? ''));
+  const hubUser = await verifyHubPlatformToken(String(req.data?.platformIdToken ?? ''));
   return executeRedeemMemberInvite(store, {
-    globalUid,
+    globalUid: hubUser.uid,
     fullName: String(req.data?.fullName ?? ''),
     inviteCode: String(req.data?.inviteCode ?? ''),
   });

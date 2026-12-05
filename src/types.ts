@@ -1,6 +1,9 @@
 export type ScreenId =
   | 'login'
   | 'building-switcher'
+  | 'resident-home'
+  | 'onboarding-wizard'
+  | 'join-building'
   | 'dashboard'
   | 'buildings'
   | 'units'
@@ -22,7 +25,8 @@ export type DemoRole =
   | 'رئيس اتحاد الملاك'
   | 'أمين الصندوق'
   | 'عضو مجلس إدارة'
-  | 'مالك وحدة';
+  | 'مالك وحدة'
+  | 'مستأجر';
 
 export type UnitType = 'سكني' | 'إداري' | 'تجاري';
 export type UnitStatus = 'مشغولة بالمالك' | 'مؤجرة' | 'شاغرة';

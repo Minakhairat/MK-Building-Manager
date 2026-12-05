@@ -24,5 +24,13 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "exclude": ["dist", "firebase/functions/lib", "firebase/functions/node_modules", "firebase/functions/src/index.ts"]
+  "exclude": [
+    "dist",
+    "firebase/functions/lib",
+    "firebase/functions/node_modules",
+    "firebase/functions/src/index.ts",
+    "firebase-hub/functions/lib",
+    "firebase-hub/functions/node_modules",
+    "firebase-hub/functions/src/index.ts"
+  ]
 }

@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Download, Printer } from 'lucide-react';
+import { Download, MessageCircle, Printer } from 'lucide-react';
 import type { BuildingData, FinancialAccountId } from '../types';
 import {
   computeAccountDetails,
@@ -7,12 +7,18 @@ import {
   computeUnitChargeLedger,
   computeUnitFinancials,
   formatEgp,
+  getTodayIsoDate,
 } from '../utils/calculations';
 import {
   buildOwnerStatementCsv,
   buildUnitStatementCsv,
   triggerFileDownload,
 } from '../utils/exporters';
+import {
+  buildConsolidatedOwnerWhatsAppMessage,
+  buildUnitStatementWhatsAppMessage,
+  buildWhatsAppShareUrl,
+} from '../utils/whatsappShare';
 
 const ACCOUNT_IDS: FinancialAccountId[] = ['cash', 'bank', 'reserve'];
 
@@ -232,21 +238,47 @@ export const OwnerStatementScreen: React.FC<{
             })}
           </select>
           {consolidated && (
-            <button
-              type="button"
-              onClick={() => {
-                const csv = buildOwnerStatementCsv(building, consolidated.owner.id);
-                triggerFileDownload(
-                  `owner-statement-${consolidated.owner.id}.csv`,
-                  csv,
-                  'text/csv;charset=utf-8'
-                );
-              }}
-              className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-teal-600 bg-teal-50 rounded-lg text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap shrink-0"
-            >
-              <Download className="w-4 h-4" />
-              <span>تصدير CSV</span>
-            </button>
+            <>
+              <a
+                href={buildWhatsAppShareUrl(
+                  buildConsolidatedOwnerWhatsAppMessage({
+                    buildingName: building.name,
+                    ownerName: consolidated.owner.name,
+                    asOfDate: getTodayIsoDate(),
+                    currency: 'ج.م',
+                    units: consolidated.units.map((u) => ({
+                      unitNumber: u.unit.code,
+                      outstanding: u.balanceDueEgp,
+                      advanceCredit: u.advanceCreditEgp,
+                    })),
+                    totalOutstanding: consolidated.totalBalanceDueEgp,
+                    totalAdvanceCredit: consolidated.advanceCreditsEgp,
+                  }),
+                  consolidated.owner.phone
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-emerald-600 bg-emerald-50 rounded-lg text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>مشاركة واتساب</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  const csv = buildOwnerStatementCsv(building, consolidated.owner.id);
+                  triggerFileDownload(
+                    `owner-statement-${consolidated.owner.id}.csv`,
+                    csv,
+                    'text/csv;charset=utf-8'
+                  );
+                }}
+                className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-teal-600 bg-teal-50 rounded-lg text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-4 h-4" />
+                <span>تصدير CSV</span>
+              </button>
+            </>
           )}
           <button
             type="button"
@@ -481,21 +513,52 @@ export const UnitStatementScreen: React.FC<{
             ))}
           </select>
           {summary && (
-            <button
-              type="button"
-              onClick={() => {
-                const csv = buildUnitStatementCsv(building, summary.unit.id);
-                triggerFileDownload(
-                  `unit-statement-${summary.unit.code}.csv`,
-                  csv,
-                  'text/csv;charset=utf-8'
-                );
-              }}
-              className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-teal-600 bg-teal-50 rounded-lg text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap shrink-0"
-            >
-              <Download className="w-4 h-4" />
-              <span>تصدير CSV</span>
-            </button>
+            <>
+              <a
+                href={buildWhatsAppShareUrl(
+                  buildUnitStatementWhatsAppMessage({
+                    buildingName: building.name,
+                    unitNumber: summary.unit.code,
+                    ownerName: summary.owner?.name ?? 'مالك الوحدة',
+                    asOfDate: getTodayIsoDate(),
+                    currency: 'ج.م',
+                    totalBilled: summary.totalBilledEgp,
+                    totalPaid: summary.totalPaidEgp,
+                    outstandingBalance: summary.balanceDueEgp,
+                    advanceCredit: summary.advanceCreditEgp,
+                    unpaidItems: chargeLedger?.charges
+                      .filter((c) => c.remainingEgp > 0)
+                      .map((c) => ({
+                        title: c.charge.title,
+                        dueDate: c.charge.dueDate,
+                        remaining: c.remainingEgp,
+                      })),
+                  }),
+                  summary.owner?.phone
+                )}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-emerald-600 bg-emerald-50 rounded-lg text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>مشاركة واتساب</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => {
+                  const csv = buildUnitStatementCsv(building, summary.unit.id);
+                  triggerFileDownload(
+                    `unit-statement-${summary.unit.code}.csv`,
+                    csv,
+                    'text/csv;charset=utf-8'
+                  );
+                }}
+                className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-teal-600 bg-teal-50 rounded-lg text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-4 h-4" />
+                <span>تصدير CSV</span>
+              </button>
+            </>
           )}
           <button
             type="button"

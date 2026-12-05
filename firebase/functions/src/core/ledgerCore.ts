@@ -1436,8 +1436,172 @@ export async function executeCloseFiscalPeriod(
   });
 }
 
+const CROCKFORD_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+const PRIVILEGED_INVITE_ROLES: TenantRole[] = ['association_president', 'treasurer', 'manager', 'auditor'];
+
+function generateCrockfordCode(length = 10): string {
+  const bytes = crypto.randomBytes(length);
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += CROCKFORD_ALPHABET[bytes[i] % CROCKFORD_ALPHABET.length];
+  }
+  return out;
+}
+
 /**
- * Salted SHA-256 Invite Redemption (E-02 §6)
+ * One-time Owner Bootstrap Lock (initializes the very first association_president on a new building).
+ * Fails closed permanently once system/metadata.ownerBootstrapLocked === true.
+ */
+export async function executeInitializeOwnerMembership(
+  store: TransactionalStore,
+  input: {
+    globalUid: string;
+    fullName: string;
+    email?: string;
+    currentIsoTime?: string;
+  }
+): Promise<LedgerActionResult<{ role: TenantRole; status: MemberStatus }>> {
+  return store.runTransaction(async (tx) => {
+    const meta = await tx.get<TenantMetadataDoc>('system', 'metadata');
+    if (!meta) return { ok: false, code: 'METADATA_MISSING', error: 'Building metadata missing.' };
+    if (meta.ownerBootstrapLocked) {
+      return {
+        ok: false,
+        code: 'OWNER_BOOTSTRAP_LOCKED',
+        error: 'Initial owner bootstrap has already been completed and permanently locked.',
+      };
+    }
+
+    const existingPresidents = await tx.list<TenantMemberDoc>(
+      'members',
+      (m) => m.role === 'association_president' && m.status === 'active'
+    );
+    if (existingPresidents.length > 0) {
+      return {
+        ok: false,
+        code: 'OWNER_ALREADY_EXISTS',
+        error: 'An active association president already exists.',
+      };
+    }
+
+    const now = input.currentIsoTime ?? nowIso();
+    const president: TenantMemberDoc = {
+      schemaVersion: 1,
+      globalUid: input.globalUid,
+      fullName: input.fullName.trim() || 'رئيس اتحاد الملاك',
+      email: input.email,
+      role: 'association_president',
+      status: 'active',
+      sessionEpoch: 1,
+      permissions: {
+        canViewBuildingLedgerSummary: true,
+        canViewReserveFund: true,
+        canSubmitPaymentProof: true,
+        canApprovePayments: true,
+        canManageUnitsAndMembers: true,
+        canManageExpenses: true,
+        canManageMaintenance: true,
+      },
+      updatedAt: now,
+    };
+
+    tx.set<TenantMemberDoc>('members', input.globalUid, president);
+    tx.set<TenantMetadataDoc>('system', 'metadata', {
+      ...meta,
+      ownerBootstrapLocked: true,
+    });
+    appendAudit(tx, president, 'OWNER_BOOTSTRAP_COMPLETED', 'members', input.globalUid, {
+      metadata: { locked: true },
+    });
+
+    return { ok: true, data: { role: 'association_president', status: 'active' } };
+  });
+}
+
+/**
+ * Create Member Invitation (E-02 §6 & E1-DEF-012)
+ * Stores salted SHA-256 lookup in server-only `inviteLookup/{codeHash}` and non-secret metadata in `invites/{inviteId}`.
+ * Enforces single-use (maxUses=1) and max 24h TTL for privileged roles.
+ */
+export async function executeCreateMemberInvite(
+  store: TransactionalStore,
+  input: {
+    actorUid: string;
+    intendedRole: TenantRole;
+    unitIds: string[];
+    maxUses?: number;
+    ttlHours?: number;
+    requiresAdminApproval?: boolean;
+    currentIsoTime?: string;
+  }
+): Promise<LedgerActionResult<{ inviteId: string; plainCode: string; expiresAt: string }>> {
+  return store.runTransaction(async (tx) => {
+    const auth = await requireActiveMember(tx, input.actorUid, ['association_president', 'manager']);
+    if (!auth.ok) return { ok: false, code: auth.code, error: auth.error };
+
+    const meta = await tx.get<TenantMetadataDoc>('system', 'metadata');
+    if (!meta) return { ok: false, code: 'METADATA_MISSING', error: 'Building metadata missing.' };
+
+    const isPrivileged = PRIVILEGED_INVITE_ROLES.includes(input.intendedRole);
+    if (isPrivileged && auth.member.role !== 'association_president') {
+      return {
+        ok: false,
+        code: 'PRIVILEGED_INVITE_REQUIRES_PRESIDENT',
+        error: 'Only association president may create privileged role invites.',
+      };
+    }
+
+    const maxUses = isPrivileged ? 1 : Math.max(1, Math.min(25, Math.floor(input.maxUses ?? 1)));
+    const maxTtlHours = isPrivileged ? 24 : 24 * 30;
+    const ttlHours = Math.max(1, Math.min(maxTtlHours, Math.floor(input.ttlHours ?? (isPrivileged ? 24 : 168))));
+    const nowDate = input.currentIsoTime ? new Date(input.currentIsoTime) : new Date();
+    const now = nowDate.toISOString();
+    const expiresAt = new Date(nowDate.getTime() + ttlHours * 3600 * 1000).toISOString();
+
+    const plainCode = generateCrockfordCode(10);
+    const codeHash = hashInviteCode(plainCode, meta.invitePepper);
+    const inviteId = `INV-${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+
+    const fullDoc: InviteDoc = {
+      inviteId,
+      codeHash,
+      intendedRole: input.intendedRole,
+      unitIds: Array.from(new Set(input.unitIds)),
+      maxUses,
+      usedCount: 0,
+      expiresAt,
+      status: 'active',
+      requiresAdminApproval: Boolean(input.requiresAdminApproval),
+      createdByUid: auth.member.globalUid,
+      createdAt: now,
+    };
+
+    // Server-only hash lookup (Firestore rules: allow read, write: if false)
+    tx.set<InviteDoc>('inviteLookup', codeHash, fullDoc);
+    // Admin-readable metadata WITHOUT codeHash (E1-DEF-012)
+    tx.set<Omit<InviteDoc, 'codeHash'>>('invites', inviteId, {
+      inviteId: fullDoc.inviteId,
+      intendedRole: fullDoc.intendedRole,
+      unitIds: fullDoc.unitIds,
+      maxUses: fullDoc.maxUses,
+      usedCount: fullDoc.usedCount,
+      expiresAt: fullDoc.expiresAt,
+      status: fullDoc.status,
+      requiresAdminApproval: fullDoc.requiresAdminApproval,
+      createdByUid: fullDoc.createdByUid,
+      createdAt: fullDoc.createdAt,
+    });
+
+    appendAudit(tx, auth.member, 'INVITE_CREATED', 'invites', inviteId, {
+      metadata: { intendedRole: input.intendedRole, maxUses, expiresAt, unitCount: fullDoc.unitIds.length },
+    });
+
+    return { ok: true, data: { inviteId, plainCode, expiresAt } };
+  });
+}
+
+/**
+ * Salted SHA-256 Invite Redemption (E-02 §6, hardened for E1-DEF-012 & E1-DEF-014)
  */
 export async function executeRedeemMemberInvite(
   store: TransactionalStore,
@@ -1452,8 +1616,19 @@ export async function executeRedeemMemberInvite(
     const meta = await tx.get<TenantMetadataDoc>('system', 'metadata');
     if (!meta) return { ok: false, code: 'METADATA_MISSING', error: 'Building metadata missing.' };
 
+    // E1-DEF-014 (CRITICAL): Block revoked/suspended member self-reinstatement via invite replay
+    const existingMember = await tx.get<TenantMemberDoc>('members', input.globalUid);
+    if (existingMember && (existingMember.status === 'revoked' || existingMember.status === 'suspended')) {
+      return {
+        ok: false,
+        code: 'MEMBER_REVOKED_REENTRY_BLOCKED',
+        error: 'Revoked or suspended members cannot self-reinstate via invitation code. Explicit president restoration is required.',
+      };
+    }
+
     const codeHash = hashInviteCode(input.inviteCode, meta.invitePepper);
-    const invite = await tx.get<InviteDoc>('invites', codeHash);
+    // E1-DEF-012: Server-only lookup collection aligned with firestore.blaze.rules
+    const invite = await tx.get<InviteDoc>('inviteLookup', codeHash);
     if (!invite) {
       return { ok: false, code: 'INVITE_INVALID', error: 'Invalid invitation code.' };
     }
@@ -1476,7 +1651,7 @@ export async function executeRedeemMemberInvite(
       fullName: input.fullName.trim(),
       role: invite.intendedRole,
       status: memberStatus,
-      sessionEpoch: 1,
+      sessionEpoch: existingMember ? existingMember.sessionEpoch + 1 : 1,
       permissions: {
         canViewBuildingLedgerSummary: !isTenant,
         canViewReserveFund: !isTenant,
@@ -1502,10 +1677,23 @@ export async function executeRedeemMemberInvite(
     }
 
     const nextUsed = invite.usedCount + 1;
-    tx.set<InviteDoc>('invites', codeHash, {
+    const nextStatus: InviteDoc['status'] = nextUsed >= invite.maxUses ? 'exhausted' : 'active';
+    tx.set<InviteDoc>('inviteLookup', codeHash, {
       ...invite,
       usedCount: nextUsed,
-      status: nextUsed >= invite.maxUses ? 'exhausted' : 'active',
+      status: nextStatus,
+    });
+    tx.set<Omit<InviteDoc, 'codeHash'>>('invites', invite.inviteId, {
+      inviteId: invite.inviteId,
+      intendedRole: invite.intendedRole,
+      unitIds: invite.unitIds,
+      maxUses: invite.maxUses,
+      usedCount: nextUsed,
+      expiresAt: invite.expiresAt,
+      status: nextStatus,
+      requiresAdminApproval: invite.requiresAdminApproval,
+      createdByUid: invite.createdByUid,
+      createdAt: invite.createdAt,
     });
 
     appendAudit(tx, member, 'INVITE_REDEEMED', 'invites', invite.inviteId, {

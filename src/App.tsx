@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { INITIAL_BUILDINGS } from './data/mockBuildings';
 import type {
   AllocationMethod,
@@ -37,8 +37,8 @@ import { Layout } from './components/Layout';
 import {
   BuildingInfoScreen,
   BuildingSwitcherScreen,
-  LoginScreen,
 } from './screens/EntryAndBuildingsScreens';
+import { AuthEntryScreen } from './screens/AuthEntryScreen';
 import { DashboardScreen } from './screens/DashboardScreen';
 import { OwnersScreen, UnitsScreen } from './screens/UnitsAndOwnersScreens';
 import {
@@ -59,6 +59,34 @@ import {
   SettingsMembershipScreen,
   SuppliersInventoryScreen,
 } from './screens/OperationsAndGovernanceScreens';
+import { ResidentHomeScreen } from './screens/ResidentHomeScreen';
+import {
+  BuildingOnboardingWizardScreen,
+  JoinBuildingScreen,
+} from './screens/OnboardingAndJoinScreens';
+import { resolveHubConfig } from './config/hubConfig';
+import {
+  getHubPlatformIdToken,
+  signOutHub,
+  subscribeHubAuth,
+  type HubUserProfile,
+} from './services/hubAuthService';
+import {
+  getHubBuildingDetails,
+  listUserHubBuildings,
+  type HubBuildingLink,
+} from './services/hubDirectoryService';
+import {
+  connectToSovereignTenant,
+  disconnectAllSovereignTenants,
+} from './services/tenantFirebaseClient';
+import {
+  callLiveTenantFunction,
+  createIdempotencyKey,
+  liveCreateMaintenanceTicket,
+  liveSubmitPaymentProof,
+  subscribeLiveTenantBuilding,
+} from './services/tenantLiveRepository';
 
 export interface ActionOutcome {
   ok: boolean;
@@ -79,9 +107,145 @@ export const App: React.FC = () => {
   const [selectedUnitId, setSelectedUnitId] = useState<string>(
     INITIAL_BUILDINGS[0].units[0].id
   );
+  const [pendingJoinCode, setPendingJoinCode] = useState<string>('');
+  const [pendingJoinBuildingId, setPendingJoinBuildingId] = useState<string>('');
+
+  // Live Sovereign Mode state (strictly RAM-only for tenant financial records)
+  const [hubConfigured, setHubConfigured] = useState<boolean>(false);
+  const [hubUser, setHubUser] = useState<HubUserProfile | null>(null);
+  const [hubBuildings, setHubBuildings] = useState<HubBuildingLink[]>([]);
+  const [isLiveMode, setIsLiveMode] = useState<boolean>(false);
+  const [liveBuilding, setLiveBuilding] = useState<BuildingData | null>(null);
+  const [liveConnecting, setLiveConnecting] = useState<boolean>(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
+  const [revocationNotice, setRevocationNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void resolveHubConfig().then((cfg) => {
+      if (active) setHubConfigured(Boolean(cfg));
+    });
+    const unsubAuth = subscribeHubAuth((u) => {
+      setHubUser(u);
+      if (u) {
+        void listUserHubBuildings(u.uid)
+          .then((links) => {
+            if (active) setHubBuildings(links);
+          })
+          .catch(() => {
+            if (active) setHubBuildings([]);
+          });
+      } else {
+        setHubBuildings([]);
+        setIsLiveMode(false);
+        setLiveBuilding(null);
+        void disconnectAllSovereignTenants();
+      }
+    });
+    return () => {
+      active = false;
+      unsubAuth();
+    };
+  }, []);
+
+  // Cleanly handle /join?b=...&c=... links and strip sensitive query codes from browser URL immediately
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('c')?.trim();
+    const bId = params.get('b')?.trim();
+    if (window.location.pathname.includes('/join') || code) {
+      if (code) setPendingJoinCode(code);
+      if (bId) {
+        setPendingJoinBuildingId(bId);
+        if (buildings.some((b) => b.id === bId)) {
+          setActiveBuildingId(bId);
+        }
+      }
+      setActiveScreen('join-building');
+      try {
+        window.history.replaceState({}, document.title, '/');
+      } catch {
+        // Ignore in restricted iframe histories
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const refreshHubBuildings = async () => {
+    if (!hubUser) return;
+    try {
+      const links = await listUserHubBuildings(hubUser.uid);
+      setHubBuildings(links);
+    } catch {
+      // Ignore transient refresh failure
+    }
+  };
+
+  const handleOpenLiveBuilding = async (link: HubBuildingLink) => {
+    setLiveError(null);
+    setLiveConnecting(true);
+    try {
+      const details = await getHubBuildingDetails(link.buildingId);
+      if (!details?.publicConfig) {
+        setLiveError('إعدادات ربط العمارة غير مكتملة بعد.');
+        return;
+      }
+      const platformToken = await getHubPlatformIdToken(false);
+      const client = await connectToSovereignTenant({
+        buildingId: details.buildingId,
+        publicConfig: details.publicConfig,
+        hubPlatformIdToken: platformToken,
+        onRevoked: () => {
+          setIsLiveMode(false);
+          setLiveBuilding(null);
+          setActiveScreen('login');
+          setRevocationNotice(
+            'تم إيقاف عضويتك في هذه العمارة وتم مسح بيانات الجلسة من الذاكرة وإنهاء الاتصال فورًا.'
+          );
+        },
+      });
+
+      let routedOnce = false;
+      await subscribeLiveTenantBuilding({
+        client,
+        fallbackName: details.buildingName,
+        onUpdate: (bldgData, mappedRole) => {
+          setLiveBuilding(bldgData);
+          setActiveRole(mappedRole);
+          if (bldgData.units[0] && !selectedUnitId) {
+            setSelectedUnitId(bldgData.units[0].id);
+          }
+          if (!routedOnce) {
+            routedOnce = true;
+            setIsLiveMode(true);
+            setActiveScreen(
+              mappedRole === 'مالك وحدة' || mappedRole === 'مستأجر'
+                ? 'resident-home'
+                : 'dashboard'
+            );
+          }
+        },
+      });
+    } catch (err) {
+      setLiveError(err instanceof Error ? err.message : 'تعذر الاتصال الآمن بقاعدة بيانات العمارة.');
+    } finally {
+      setLiveConnecting(false);
+    }
+  };
+
+  const handleSignOutLive = async () => {
+    await disconnectAllSovereignTenants();
+    await signOutHub();
+    setIsLiveMode(false);
+    setLiveBuilding(null);
+    setActiveScreen('login');
+  };
 
   const activeBuilding =
-    buildings.find((b) => b.id === activeBuildingId) ?? buildings[0];
+    (isLiveMode && liveBuilding) ||
+    buildings.find((b) => b.id === activeBuildingId) ||
+    buildings[0];
 
   const updateActiveBuilding = (updater: (b: BuildingData) => BuildingData) => {
     setBuildings((prev) =>
@@ -268,6 +432,35 @@ export const App: React.FC = () => {
     createdAt?: string;
     dueDate?: string;
   }): ActionOutcome => {
+    if (isLiveMode && liveBuilding) {
+      const targetMinor = Math.round(Number(payload.totalAmountInput) * 100);
+      if (!Number.isFinite(targetMinor) || targetMinor <= 0) {
+        return { ok: false, error: 'أدخل مبلغًا صحيحًا أكبر من الصفر.' };
+      }
+      const methodMap: Record<AllocationMethod, 'equal' | 'area_sqm' | 'ownership_share' | 'custom_exact'> = {
+        equal: 'equal',
+        area: 'area_sqm',
+        ownership: 'ownership_share',
+        custom: 'custom_exact',
+        actual: 'custom_exact',
+      };
+      const customMapMinor = payload.customAmounts
+        ? Object.fromEntries(
+            Object.entries(payload.customAmounts).map(([k, v]) => [k, Math.round(Number(v) * 100)])
+          )
+        : undefined;
+      void callLiveTenantFunction(liveBuilding.id, 'applyAssessmentRun', {
+        assessmentRunId: payload.assessmentRunId || createIdempotencyKey('asmt'),
+        title: payload.title,
+        billingPeriod: payload.period,
+        dueDate: payload.dueDate || getTodayIsoDate(),
+        liabilityClass: payload.category === 'تسوية خاصة' ? 'owner_only' : 'occupant_payable',
+        allocationMethod: methodMap[payload.method],
+        totalTargetMinor: targetMinor,
+        customMapMinor,
+      });
+      return { ok: true };
+    }
     const res = applyAssessmentRun(activeBuilding, {
       ...payload,
       actorRole: activeRole,
@@ -308,6 +501,23 @@ export const App: React.FC = () => {
       reason: string;
     };
   }): ActionOutcome => {
+    if (isLiveMode && liveBuilding && payload.type === 'مصروف') {
+      const amountMinor = Math.round(Number(payload.amountInput) * 100);
+      if (!Number.isFinite(amountMinor) || amountMinor <= 0) {
+        return { ok: false, error: 'أدخل مبلغ مصروف صحيحًا أكبر من الصفر.' };
+      }
+      void callLiveTenantFunction(liveBuilding.id, 'postExpense', {
+        category: payload.category,
+        description: payload.description,
+        amountMinor,
+        paymentAccountId: payload.accountId,
+        incurredDate: payload.date || getTodayIsoDate(),
+        idempotencyKey: createIdempotencyKey('exp'),
+        authorizeBankOverdraft: Boolean(payload.overdraftAuthorization?.authorized),
+        overdraftReason: payload.overdraftAuthorization?.reason,
+      });
+      return { ok: true };
+    }
     const res = postIncomeExpenseEntry(activeBuilding, {
       ...payload,
       actorRole: activeRole,
@@ -334,6 +544,14 @@ export const App: React.FC = () => {
   };
 
   const handleApproveSubmissionDemo = (submissionId: string): ActionOutcome => {
+    if (isLiveMode && liveBuilding) {
+      void callLiveTenantFunction(liveBuilding.id, 'approvePaymentSubmission', {
+        submissionId,
+        idempotencyKey: createIdempotencyKey('pay_app'),
+        postingDate: getTodayIsoDate(),
+      });
+      return { ok: true };
+    }
     const res = approvePaymentSubmission(activeBuilding, {
       submissionId,
       issuedAt: getTodayIsoDate(),
@@ -355,7 +573,60 @@ export const App: React.FC = () => {
     }));
   };
 
+  const handleSubmitResidentPaymentProof = (payload: {
+    unitId: string;
+    ownerId: string;
+    amountEgp: number;
+    method: 'تحويل بنكي' | 'إنستاباي' | 'نقدي للصندوق';
+    referenceNumber: string;
+    accountId: FinancialAccountId;
+    notes?: string;
+    proofFile?: File | null;
+  }) => {
+    const today = getTodayIsoDate();
+    if (isLiveMode && liveBuilding) {
+      void liveSubmitPaymentProof({
+        buildingId: liveBuilding.id,
+        unitId: payload.unitId,
+        amountEgp: payload.amountEgp,
+        targetAccountId: payload.accountId === 'cash' ? 'cash' : 'bank',
+        transferReference: payload.referenceNumber,
+        transferDate: today,
+        notes: payload.notes,
+        proofFile: payload.proofFile,
+      });
+      return;
+    }
+    updateActiveBuilding((b) => ({
+      ...b,
+      paymentSubmissions: [
+        {
+          id: `sub-${Date.now()}`,
+          unitId: payload.unitId,
+          ownerId: payload.ownerId,
+          period: today.slice(0, 7),
+          amountEgp: payload.amountEgp,
+          amountMinor: Math.round(payload.amountEgp * 100),
+          method: payload.method,
+          referenceNumber: payload.referenceNumber,
+          submittedAt: today,
+          status: 'قيد المراجعة',
+          accountId: payload.accountId,
+          notes: payload.notes,
+        },
+        ...b.paymentSubmissions,
+      ],
+    }));
+  };
+
   const handleApprovePendingExpense = (entryId: string): ActionOutcome => {
+    if (isLiveMode && liveBuilding) {
+      void callLiveTenantFunction(liveBuilding.id, 'approvePendingExpense', {
+        expenseId: entryId,
+        idempotencyKey: createIdempotencyKey('exp_app'),
+      });
+      return { ok: true };
+    }
     const res = approvePendingExpense(activeBuilding, {
       entryId,
       approverRole: activeRole,
@@ -388,6 +659,18 @@ export const App: React.FC = () => {
     plannedAmountInput: number | string;
     notes?: string;
   }): ActionOutcome => {
+    if (isLiveMode && liveBuilding) {
+      const plannedMinor = Math.round(Number(payload.plannedAmountInput) * 100);
+      if (!Number.isFinite(plannedMinor) || plannedMinor < 0) {
+        return { ok: false, error: 'أدخل مبلغ ميزانية صحيحًا.' };
+      }
+      void callLiveTenantFunction(liveBuilding.id, 'upsertBudgetLine', {
+        fiscalYear: payload.fiscalYear,
+        category: payload.category,
+        plannedMinor,
+      });
+      return { ok: true };
+    }
     const res = upsertBudgetLine(activeBuilding, {
       ...payload,
       actorRole: activeRole,
@@ -412,6 +695,15 @@ export const App: React.FC = () => {
     reason: string;
     date?: string;
   }): ActionOutcome => {
+    if (isLiveMode && liveBuilding) {
+      void callLiveTenantFunction(liveBuilding.id, 'reversePayment', {
+        paymentId: payload.receiptId,
+        reason: payload.reason,
+        postingDate: payload.date || getTodayIsoDate(),
+        idempotencyKey: createIdempotencyKey('rev_pay'),
+      });
+      return { ok: true };
+    }
     const res = reverseReceipt(activeBuilding, {
       ...payload,
       actorRole: activeRole,
@@ -443,6 +735,17 @@ export const App: React.FC = () => {
   const handleAddTicket = (
     ticket: Omit<MaintenanceTicket, 'id' | 'ticketCode'>
   ) => {
+    if (isLiveMode && liveBuilding) {
+      void liveCreateMaintenanceTicket({
+        buildingId: liveBuilding.id,
+        title: ticket.title,
+        area: ticket.area,
+        priority: ticket.priority,
+        estimatedCostEgp: ticket.estimatedCostEgp,
+        reportedBy: hubUser?.displayName ?? ticket.reportedBy,
+      });
+      return;
+    }
     updateActiveBuilding((b) => ({
       ...b,
       tickets: [
@@ -515,6 +818,27 @@ export const App: React.FC = () => {
   const handleAddInvitation = (
     inv: Omit<Invitation, 'id' | 'code' | 'status'>
   ) => {
+    if (isLiveMode && liveBuilding) {
+      const roleMap: Record<string, string> = {
+        'رئيس اتحاد الملاك': 'association_president',
+        'أمين الصندوق / المحاسب': 'treasurer',
+        'مشرف / فني صيانة': 'maintenance_supervisor',
+        'مالك شقة': 'owner',
+        'مالك وحدة': 'owner',
+        مستأجر: 'tenant',
+        'ساكن / مستأجر': 'tenant',
+      };
+      const matchedUnit = liveBuilding.units.find(
+        (u) => u.code === inv.unitCode || u.id === inv.unitCode
+      );
+      void callLiveTenantFunction(liveBuilding.id, 'createMemberInvite', {
+        intendedRole: roleMap[inv.role] ?? 'owner',
+        unitIds: matchedUnit ? [matchedUnit.id] : [],
+        maxUses: 1,
+        ttlHours: 72,
+      });
+      return;
+    }
     const code = `MK-DEMO-${getTodayIsoDate().slice(0, 4)}-${Math.floor(1000 + Math.random() * 9000)}`;
     updateActiveBuilding((b) => ({
       ...b,
@@ -536,6 +860,16 @@ export const App: React.FC = () => {
   };
 
   const handleToggleMemberStatus = (memberId: string) => {
+    if (isLiveMode && liveBuilding) {
+      const target = liveBuilding.memberships.find((m) => m.id === memberId);
+      if (target && target.status === 'نشط') {
+        void callLiveTenantFunction(liveBuilding.id, 'revokeMemberAccess', {
+          targetUid: memberId,
+          reason: 'تم إيقاف العضوية بواسطة إدارة الاتحاد',
+        });
+      }
+      return;
+    }
     updateActiveBuilding((b) => ({
       ...b,
       memberships: b.memberships.map((mem) =>
@@ -560,13 +894,30 @@ export const App: React.FC = () => {
 
   if (activeScreen === 'login') {
     return (
-      <LoginScreen
-        buildings={buildings}
-        activeBuildingId={activeBuilding.id}
+      <AuthEntryScreen
+        hubConfigured={hubConfigured}
+        hubUser={hubUser}
+        hubBuildings={hubBuildings}
+        liveConnecting={liveConnecting}
+        liveError={liveError}
+        revocationNotice={revocationNotice}
+        onDismissRevocation={() => setRevocationNotice(null)}
+        onOpenLiveBuilding={(link) => void handleOpenLiveBuilding(link)}
+        demoBuildings={buildings}
+        activeDemoBuildingId={activeBuilding.id}
         activeRole={activeRole}
-        onSelectBuilding={handleSwitchBuilding}
+        onSelectDemoBuilding={handleSwitchBuilding}
         onSelectRole={setActiveRole}
-        onEnterApp={() => setActiveScreen('dashboard')}
+        onEnterDemo={() => {
+          setIsLiveMode(false);
+          setActiveScreen(
+            activeRole === 'مالك وحدة' || activeRole === 'مستأجر'
+              ? 'resident-home'
+              : 'dashboard'
+          );
+        }}
+        onOpenWizard={() => setActiveScreen('onboarding-wizard')}
+        onOpenJoin={() => setActiveScreen('join-building')}
       />
     );
   }
@@ -577,7 +928,61 @@ export const App: React.FC = () => {
       onNavigate={setActiveScreen}
       activeBuilding={activeBuilding}
       activeRole={activeRole}
+      isLiveMode={isLiveMode}
+      hubUserName={hubUser?.displayName}
+      onSignOutLive={() => void handleSignOutLive()}
     >
+      {activeScreen === 'resident-home' && (
+        <ResidentHomeScreen
+          building={activeBuilding}
+          activeRole={activeRole}
+          selectedUnitId={selectedUnitId}
+          onSelectUnit={setSelectedUnitId}
+          onNavigate={setActiveScreen}
+          onOpenUnitStatement={handleOpenUnitStatement}
+          onOpenOwnerStatement={handleOpenOwnerStatement}
+          onSubmitPaymentProof={handleSubmitResidentPaymentProof}
+        />
+      )}
+
+      {activeScreen === 'onboarding-wizard' && (
+        <BuildingOnboardingWizardScreen
+          liveHubUser={hubUser}
+          onCreateBuildingLocal={handleAddBuildingDemo}
+          onLiveBuildingConfirmed={() => void refreshHubBuildings()}
+          onNavigate={setActiveScreen}
+        />
+      )}
+
+      {activeScreen === 'join-building' && (
+        <JoinBuildingScreen
+          buildings={buildings}
+          liveHubUser={hubUser}
+          initialBuildingId={pendingJoinBuildingId}
+          initialInviteCode={pendingJoinCode}
+          onJoinSuccess={({ buildingId, role, unitCode, isLive }) => {
+            if (isLive) {
+              setPendingJoinCode('');
+              setPendingJoinBuildingId('');
+              void refreshHubBuildings();
+              setActiveScreen('login');
+              return;
+            }
+            handleSwitchBuilding(buildingId);
+            setActiveRole(role);
+            const targetBldg = buildings.find((b) => b.id === buildingId);
+            const targetUnit = targetBldg?.units.find((u) => u.code === unitCode);
+            if (targetUnit) setSelectedUnitId(targetUnit.id);
+            setPendingJoinCode('');
+            setPendingJoinBuildingId('');
+            setActiveScreen(
+              role === 'مالك وحدة' || role === 'مستأجر' ? 'resident-home' : 'dashboard'
+            );
+          }}
+          onNavigate={setActiveScreen}
+        />
+      )}
+
       {activeScreen === 'building-switcher' && (
         <BuildingSwitcherScreen
           buildings={buildings}

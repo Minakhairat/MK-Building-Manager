@@ -6,6 +6,8 @@ import {
   executeApprovePaymentSubmission,
   executeApprovePendingExpense,
   executeCloseFiscalPeriod,
+  executeCreateMemberInvite,
+  executeInitializeOwnerMembership,
   executePostExpense,
   executeRedeemMemberInvite,
   executeReversePayment,
@@ -13,6 +15,15 @@ import {
   executeUpsertBudgetLine,
   hashInviteCode,
 } from '../firebase/functions/src/core/ledgerCore';
+import {
+  executeCompleteTenantPairing,
+  executeConfirmOwnerLiveAccess,
+  executeCreateBuildingPairingSession,
+  validateTenantPublicConfig,
+  type HubBuildingDirectoryDoc,
+  type HubTransactionalStore,
+  type HubTxContext,
+} from '../firebase-hub/src/pairingCore';
 import type {
   ExpenseDoc,
   FinancialAccountDoc,
@@ -40,6 +51,18 @@ import {
   resolveRuntimeMode,
   TenantSessionManager,
 } from '../src/services/tenantSessionManager';
+import {
+  buildConsolidatedOwnerWhatsAppMessage,
+  buildInviteWhatsAppMessage,
+  buildReceiptWhatsAppMessage,
+  buildUnitStatementWhatsAppMessage,
+  buildWhatsAppShareUrl,
+  normalizeWhatsAppPhone,
+} from '../src/utils/whatsappShare';
+import {
+  mapBackendRoleToUiRole,
+  validatePaymentProofFile,
+} from '../src/services/tenantLiveRepository';
 
 /**
  * MK Building Manager — Phase F Production Backend, Rules, Ops & PWA Verification Suite
@@ -901,7 +924,7 @@ async function main() {
 
       const tenantCode = 'MK-TENANT-2026';
       const tenantHash = hashInviteCode(tenantCode, meta.invitePepper);
-      store.seed<InviteDoc>('invites', tenantHash, {
+      store.seed<InviteDoc>('inviteLookup', tenantHash, {
         inviteId: 'inv_t1',
         codeHash: tenantHash,
         intendedRole: 'tenant',
@@ -922,6 +945,9 @@ async function main() {
         currentIsoTime: '2026-02-01T12:00:00.000Z',
       });
       assert(redeemed.ok && redeemed.data?.role === 'tenant' && redeemed.data?.status === 'active', 'Tenant invite redeem failed');
+
+      const adminInviteMeta = store.getDoc<Record<string, unknown>>('invites', 'inv_t1');
+      assert(adminInviteMeta !== null && !('codeHash' in adminInviteMeta), 'invites/{id} metadata must NEVER leak codeHash');
 
       const access = store.getDoc<UnitAccessDoc>('unitAccess', 'u_001_uid_new_tenant');
       assert(
@@ -944,7 +970,7 @@ async function main() {
 
       // Expired invite
       const expHash = hashInviteCode('MK-EXPIRED', meta.invitePepper);
-      store.seed<InviteDoc>('invites', expHash, {
+      store.seed<InviteDoc>('inviteLookup', expHash, {
         inviteId: 'inv_exp',
         codeHash: expHash,
         intendedRole: 'owner',
@@ -1404,6 +1430,549 @@ async function main() {
       assert(!badCustom.ok && badCustom.code === 'CUSTOM_SUM_MISMATCH', 'Custom sum mismatch must reject');
 
       return `Verified 4 valid PNG icons, Workbox NetworkOnly, AppCheck+checkRevoked, strict bash ops scripts`;
+    }
+  );
+
+  // PF-19: E1-DEF-014 (REV-ATK-06) Revoked Member Re-Entry via Invite Replay MUST Block
+  await runTest(
+    'PF-19',
+    'E1-DEF-014 (REV-ATK-06): Revoked Member Cannot Self-Reinstate via Invite Code',
+    async () => {
+      const store = createBaseStore(2);
+      const created = await executeCreateMemberInvite(store, {
+        actorUid: 'uid_pres',
+        intendedRole: 'owner',
+        unitIds: ['u_001'],
+        maxUses: 5,
+        ttlHours: 72,
+        currentIsoTime: '2026-03-01T10:00:00.000Z',
+      });
+      assert(created.ok && created.data?.plainCode.length === 10, 'Create invite failed');
+
+      // Revoke uid_treas
+      const rev = await executeRevokeMemberAccess(store, {
+        actorUid: 'uid_pres',
+        targetUid: 'uid_treas',
+        reason: 'Removed from association',
+      });
+      assert(rev.ok, 'Revocation failed');
+
+      // Revoked member attempts to redeem an active valid invite code -> MUST fail closed!
+      const reentry = await executeRedeemMemberInvite(store, {
+        globalUid: 'uid_treas',
+        fullName: 'Revoked Treasurer Reentry Attempt',
+        inviteCode: created.data.plainCode,
+        currentIsoTime: '2026-03-01T12:00:00.000Z',
+      });
+      assert(
+        !reentry.ok && reentry.code === 'MEMBER_REVOKED_REENTRY_BLOCKED',
+        `Expected MEMBER_REVOKED_REENTRY_BLOCKED, got ${reentry.code}`
+      );
+      const stillRevoked = store.getDoc<TenantMemberDoc>('members', 'uid_treas');
+      assert(stillRevoked?.status === 'revoked', 'Revoked status was tampered');
+      return `Blocked REV-ATK-06 self-reinstatement with MEMBER_REVOKED_REENTRY_BLOCKED`;
+    }
+  );
+
+  // PF-20: Privileged Invite Guardrails & One-Time Owner Bootstrap Lock
+  await runTest(
+    'PF-20',
+    'Privileged Invite 24h/1-Use Cap & Permanent One-Time Owner Bootstrap Lock',
+    async () => {
+      const store = createBaseStore(2);
+      // Privileged treasurer invite forces maxUses=1 and <=24h even if caller requests 10 uses / 500h
+      const privInv = await executeCreateMemberInvite(store, {
+        actorUid: 'uid_pres',
+        intendedRole: 'treasurer',
+        unitIds: [],
+        maxUses: 10,
+        ttlHours: 500,
+        currentIsoTime: '2026-04-01T00:00:00.000Z',
+      });
+      assert(privInv.ok && privInv.data, 'Privileged invite creation failed');
+      const metaView = store.getDoc<Record<string, unknown>>('invites', privInv.data.inviteId);
+      assert(metaView !== null && metaView.maxUses === 1 && !('codeHash' in metaView), 'Privileged invite must cap maxUses=1 and hide codeHash');
+      assert(privInv.data.expiresAt === '2026-04-02T00:00:00.000Z', `Privileged TTL must cap at 24h, got ${privInv.data.expiresAt}`);
+
+      // Fresh empty building bootstrap locks permanently after first owner
+      const freshStore = new InMemoryTransactionalStore();
+      freshStore.seed<TenantMetadataDoc>('system', 'metadata', {
+        schemaVersion: 1,
+        rulesVersion: 'blaze-v1',
+        functionsVersion: '1.0.0',
+        buildingId: 'bld_fresh',
+        currencyCode: 'EGP',
+        currencyDecimals: 2,
+        receiptPrefix: 'MK',
+        receiptSeqPad: 4,
+        completedAssessmentCount: 0,
+        bankOverdraftPolicy: 'block',
+        autoApplyAdvanceCredit: true,
+        expenseApprovalPolicy: { enabled: true, dualControlThresholdMinor: 500000 },
+        maintenanceMode: false,
+        invitePepper: 'fresh-pepper-xyz',
+      });
+      const firstInit = await executeInitializeOwnerMembership(freshStore, {
+        globalUid: 'uid_founder',
+        fullName: 'Founder President',
+        email: 'founder@example.com',
+      });
+      assert(firstInit.ok && firstInit.data?.role === 'association_president', 'Initial owner bootstrap failed');
+      const secondInit = await executeInitializeOwnerMembership(freshStore, {
+        globalUid: 'uid_attacker',
+        fullName: 'Attacker',
+      });
+      assert(!secondInit.ok && secondInit.code === 'OWNER_BOOTSTRAP_LOCKED', `Second bootstrap must fail with OWNER_BOOTSTRAP_LOCKED, got ${secondInit.code}`);
+      return `Enforced 24h/1-use privileged invite cap and permanent ownerBootstrapLocked=true`;
+    }
+  );
+
+  // PF-21 & PF-22: Central Hub 4-Factor Auto-Pairing Protocol & Abuse Defenses (E1-DEF-006)
+  function createHubMemoryStore(): HubTransactionalStore & { getDoc: <T>(c: string, id: string) => T | null } {
+    const inner = new InMemoryTransactionalStore();
+    return {
+      runTransaction: <R>(fn: (tx: HubTxContext) => Promise<R>) => inner.runTransaction(fn),
+      getDoc: <T>(c: string, id: string) => inner.getDoc<T>(c, id),
+    };
+  }
+
+  await runTest(
+    'PF-21',
+    'E1-DEF-006: Hub 4-Factor Auto-Pairing Lifecycle & Email Mismatch Confirmation',
+    async () => {
+      const hubStore = createHubMemoryStore();
+      const hubPepper = 'hub-test-pepper-32-bytes-minimum-secret';
+      const created = await executeCreateBuildingPairingSession(hubStore, {
+        ownerUid: 'hub_uid_owner1',
+        ownerEmail: 'owner@building.eg',
+        buildingName: 'برج النيل السكني',
+        city: 'القاهرة',
+        district: 'المعادي',
+        deploymentMode: 'sovereign-blaze',
+        hubPepper,
+        currentIsoTime: '2026-05-01T10:00:00.000Z',
+      });
+      assert(created.ok && created.data, 'Create pairing session failed');
+
+      const validCfg = {
+        projectId: 'mk-nile-tower-01',
+        apiKey: 'AIzaSyD1234567890abcdefghijklmnopqrstuv',
+        authDomain: 'mk-nile-tower-01.firebaseapp.com',
+        storageBucket: 'mk-nile-tower-01.firebasestorage.app',
+        appId: '1:123456789012:web:abcdef1234567890',
+        region: 'europe-west3',
+      };
+
+      const paired = await executeCompleteTenantPairing(hubStore, {
+        sessionId: created.data.sessionId,
+        pairingToken: created.data.pairingToken,
+        publicConfig: validCfg,
+        hubPepper,
+        hubProjectId: 'mk-platform-hub',
+        googleAccountEmail: 'different-gmail@gmail.com',
+        currentIsoTime: '2026-05-01T10:05:00.000Z',
+        verifyAttestation: async ({ tenantProjectId, expectedChallenge }) => ({
+          valid: true,
+          attestedProjectId: tenantProjectId,
+          attestedChallenge: expectedChallenge,
+          attestedHubProjectId: 'mk-platform-hub',
+        }),
+      });
+      assert(
+        paired.ok && paired.data?.status === 'awaiting_owner_confirmation' && paired.data.emailMismatchRequiresConfirm,
+        'Pairing completion or mismatch flag failed'
+      );
+
+      // Must reject confirmation without explicit mismatch ack
+      const missingAck = await executeConfirmOwnerLiveAccess(hubStore, {
+        actorUid: 'hub_uid_owner1',
+        sessionId: created.data.sessionId,
+        confirmedProjectId: 'mk-nile-tower-01',
+        acknowledgeEmailMismatch: false,
+      });
+      assert(!missingAck.ok && missingAck.code === 'EMAIL_MISMATCH_ACK_REQUIRED', 'Must require mismatch ack');
+
+      // Confirm with explicit ack
+      const confirmed = await executeConfirmOwnerLiveAccess(hubStore, {
+        actorUid: 'hub_uid_owner1',
+        sessionId: created.data.sessionId,
+        confirmedProjectId: 'mk-nile-tower-01',
+        acknowledgeEmailMismatch: true,
+        currentIsoTime: '2026-05-01T10:06:00.000Z',
+      });
+      assert(confirmed.ok && confirmed.data?.status === 'active', 'Owner confirmation failed');
+      const bld = hubStore.getDoc<HubBuildingDirectoryDoc>('buildings', created.data.buildingId);
+      assert(bld?.status === 'active' && bld.tenantProjectId === 'mk-nile-tower-01', 'Building not activated');
+      return `4-factor pairing completed with email mismatch ack gate and active directory binding`;
+    }
+  );
+
+  await runTest(
+    'PF-22',
+    'E1-DEF-006: Hub Auto-Pairing Abuse Defenses (TTL, 3-Attempt Lock, Config/SSRF & Duplicate Project)',
+    async () => {
+      const hubStore = createHubMemoryStore();
+      const hubPepper = 'hub-test-pepper-32-bytes-minimum-secret';
+
+      // Invalid publicConfig (unexpected field & SSRF authDomain mismatch)
+      assert(!validateTenantPublicConfig({ projectId: 'mk-good-01', evil: 1 }).ok, 'Extra field must reject');
+      assert(
+        !validateTenantPublicConfig({
+          projectId: 'mk-good-01',
+          apiKey: 'AIzaSyD1234567890abcdefghijklmnopqrstuv',
+          authDomain: 'evil.attacker.com',
+          storageBucket: 'mk-good-01.firebasestorage.app',
+          appId: '1:123456789012:web:abcdef1234567890',
+          region: 'europe-west3',
+        }).ok,
+        'Mismatched authDomain must reject'
+      );
+
+      const s1 = await executeCreateBuildingPairingSession(hubStore, {
+        ownerUid: 'u1',
+        ownerEmail: 'u1@test.eg',
+        buildingName: 'عمارة 1',
+        city: 'القاهرة',
+        district: 'نصر',
+        deploymentMode: 'sovereign-blaze',
+        hubPepper,
+        currentIsoTime: '2026-05-01T10:00:00.000Z',
+      });
+      assert(s1.ok && s1.data, 'Session 1 create failed');
+
+      const validCfg = {
+        projectId: 'mk-bldg-one-01',
+        apiKey: 'AIzaSyD1234567890abcdefghijklmnopqrstuv',
+        authDomain: 'mk-bldg-one-01.firebaseapp.com',
+        storageBucket: 'mk-bldg-one-01.firebasestorage.app',
+        appId: '1:123456789012:web:abcdef1234567890',
+        region: 'europe-west3',
+      };
+
+      // 3 invalid tokens lock the session
+      for (let i = 0; i < 3; i++) {
+        const bad = await executeCompleteTenantPairing(hubStore, {
+          sessionId: s1.data.sessionId,
+          pairingToken: `wrong-token-${i}`,
+          publicConfig: validCfg,
+          hubPepper,
+          hubProjectId: 'mk-hub',
+          currentIsoTime: '2026-05-01T10:02:00.000Z',
+        });
+        assert(!bad.ok && bad.code === 'PAIRING_TOKEN_INVALID', 'Invalid token must fail');
+      }
+      const locked = await executeCompleteTenantPairing(hubStore, {
+        sessionId: s1.data.sessionId,
+        pairingToken: s1.data.pairingToken,
+        publicConfig: validCfg,
+        hubPepper,
+        hubProjectId: 'mk-hub',
+        currentIsoTime: '2026-05-01T10:03:00.000Z',
+      });
+      assert(!locked.ok && locked.code === 'SESSION_NOT_AWAITING', `Locked session must reject, got ${locked.code}`);
+
+      // Expired 15-min TTL session
+      const s2 = await executeCreateBuildingPairingSession(hubStore, {
+        ownerUid: 'u2',
+        ownerEmail: 'u2@test.eg',
+        buildingName: 'عمارة 2',
+        city: 'الجيزة',
+        district: 'الدقي',
+        deploymentMode: 'sovereign-blaze',
+        hubPepper,
+        currentIsoTime: '2026-05-01T10:00:00.000Z',
+      });
+      assert(s2.ok && s2.data, 'Session 2 failed');
+      const exp = await executeCompleteTenantPairing(hubStore, {
+        sessionId: s2.data.sessionId,
+        pairingToken: s2.data.pairingToken,
+        publicConfig: validCfg,
+        hubPepper,
+        hubProjectId: 'mk-hub',
+        currentIsoTime: '2026-05-01T10:16:00.000Z',
+      });
+      assert(!exp.ok && exp.code === 'SESSION_EXPIRED', `Expected SESSION_EXPIRED, got ${exp.code}`);
+
+      // Duplicate project pairing blocked
+      const s3 = await executeCreateBuildingPairingSession(hubStore, {
+        ownerUid: 'u3',
+        ownerEmail: 'u3@test.eg',
+        buildingName: 'عمارة 3',
+        city: 'الإسكندرية',
+        district: 'سموحة',
+        deploymentMode: 'sovereign-blaze',
+        hubPepper,
+        currentIsoTime: '2026-05-01T10:00:00.000Z',
+      });
+      const s4 = await executeCreateBuildingPairingSession(hubStore, {
+        ownerUid: 'u4',
+        ownerEmail: 'u4@test.eg',
+        buildingName: 'عمارة 4',
+        city: 'الإسكندرية',
+        district: 'رشدي',
+        deploymentMode: 'sovereign-blaze',
+        hubPepper,
+        currentIsoTime: '2026-05-01T10:00:00.000Z',
+      });
+      assert(s3.ok && s3.data && s4.ok && s4.data, 'Sessions 3/4 failed');
+      const okPair = await executeCompleteTenantPairing(hubStore, {
+        sessionId: s3.data.sessionId,
+        pairingToken: s3.data.pairingToken,
+        publicConfig: validCfg,
+        hubPepper,
+        hubProjectId: 'mk-hub',
+        currentIsoTime: '2026-05-01T10:01:00.000Z',
+      });
+      assert(okPair.ok, 'First valid pair failed');
+      const dupPair = await executeCompleteTenantPairing(hubStore, {
+        sessionId: s4.data.sessionId,
+        pairingToken: s4.data.pairingToken,
+        publicConfig: validCfg,
+        hubPepper,
+        hubProjectId: 'mk-hub',
+        currentIsoTime: '2026-05-01T10:02:00.000Z',
+      });
+      assert(!dupPair.ok && dupPair.code === 'PROJECT_ALREADY_PAIRED', `Duplicate project must fail, got ${dupPair.code}`);
+
+      return `Blocked invalid publicConfig, 3-attempt brute force lock, 15m TTL expiry, and duplicate project pairing`;
+    }
+  );
+
+  // PF-23: Comprehensive Phase E.1 Static Security Audit (E1-DEF-001..016)
+  await runTest(
+    'PF-23',
+    'Phase E.1 Static Audit: Split Persistence, Zero getDownloadURL, Hub Rules, Spark Config & Bootstrap Gates',
+    async () => {
+      const root = process.cwd();
+      const tenantClient = fs.readFileSync(path.join(root, 'src/services/tenantFirebaseClient.ts'), 'utf8');
+      assert(
+        tenantClient.includes('persistence: inMemoryPersistence') &&
+          tenantClient.includes('localCache: memoryLocalCache()') &&
+          tenantClient.includes('getBlob('),
+        'tenantFirebaseClient.ts must enforce inMemoryPersistence, memoryLocalCache, and getBlob'
+      );
+
+      // Verify ZERO getDownloadURL anywhere under src/
+      const walk = (dir: string): string[] =>
+        fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+          const full = path.join(dir, entry.name);
+          return entry.isDirectory() ? walk(full) : [full];
+        });
+      for (const file of walk(path.join(root, 'src'))) {
+        if (!/\.(ts|tsx)$/.test(file)) continue;
+        const txt = fs.readFileSync(file, 'utf8');
+        // Strip comments before checking for live getDownloadURL calls
+        const stripped = txt.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+        assert(!stripped.includes('getDownloadURL'), `Forbidden getDownloadURL() call found in ${file}`);
+      }
+
+      const fnIndex = fs.readFileSync(path.join(root, 'firebase/functions/src/index.ts'), 'utf8');
+      assert(
+        fnIndex.includes('serviceAccount: TENANT_SERVICE_ACCOUNT') &&
+          fnIndex.includes('decoded.email_verified !== true') &&
+          fnIndex.includes("signInProvider === 'anonymous'") &&
+          fnIndex.includes('decoded.iss !== expectedIss'),
+        'Tenant functions missing E1-DEF-003/004 hardening'
+      );
+
+      const hubRules = fs.readFileSync(path.join(root, 'firebase-hub/firestore.rules'), 'utf8');
+      assert(hubRules.includes('allow list: if false;'), 'Hub firestore.rules missing allow list: if false on /buildings');
+
+      const sparkCfg = fs.readFileSync(path.join(root, 'firebase/firebase.spark.json'), 'utf8');
+      assert(sparkCfg.includes('"rules": "firestore.spark.rules"'), 'firebase.spark.json must reference firestore.spark.rules');
+
+      const bootstrap = fs.readFileSync(path.join(root, 'ops/mk-tenant-bootstrap.sh'), 'utf8');
+      assert(
+        bootstrap.includes('firebase/firebase.spark.json') &&
+          bootstrap.includes('[GATE 1/3]') &&
+          bootstrap.includes('[GATE 2/3]') &&
+          bootstrap.includes('[GATE 3/3]') &&
+          bootstrap.includes('read -r -s') &&
+          bootstrap.includes('trap cleanup EXIT INT TERM') &&
+          bootstrap.indexOf('firebase deploy --only firestore:rules,firestore:indexes,storage,functions') <
+            bootstrap.indexOf('set-cleanup-policies gcf-artifacts'),
+        'ops/mk-tenant-bootstrap.sh missing E1-DEF-005/011/016 hardening'
+      );
+
+      const blazeRules = fs.readFileSync(path.join(root, 'firebase/firestore.blaze.rules'), 'utf8');
+      assert(
+        blazeRules.includes("request.resource.data.targetAccountId in ['cash', 'bank']") &&
+          blazeRules.includes('keys().hasOnly(['),
+        'firestore.blaze.rules missing E1-DEF-013 paymentSubmissions schema enforcement'
+      );
+
+      return `Verified all Phase E.1 invariants: inMemoryPersistence, zero getDownloadURL, SA binding, Hub rules, Spark config & post-deploy AR cleanup`;
+    }
+  );
+
+  // PF-24: WhatsApp Sharing & Egypt Phone Normalization Verification
+  await runTest(
+    'PF-24',
+    'Arabic WhatsApp Share Formatter (Receipt, Statements, Invite) & Egypt Phone Normalization',
+    async () => {
+      assert(normalizeWhatsAppPhone('0100-123-4567') === '201001234567', 'Egypt mobile normalization failed');
+      assert(normalizeWhatsAppPhone('+20 111 222 3333') === '201112223333', 'International normalization failed');
+      assert(normalizeWhatsAppPhone('invalid') === '', 'Invalid phone should return empty');
+
+      const receiptMsg = buildReceiptWhatsAppMessage({
+        buildingName: 'برج النيل',
+        receiptNumber: 'MK-2026-0001',
+        unitNumber: '302',
+        payerName: 'أ. محمد علي',
+        amount: 1500,
+        currency: 'ج.م',
+        paymentDate: '2026-05-01',
+        paymentMethodLabel: 'إنستاباي',
+      });
+      assert(receiptMsg.includes('MK-2026-0001') && receiptMsg.includes('1,500 ج.م'), 'Receipt WA message incomplete');
+
+      const unitMsg = buildUnitStatementWhatsAppMessage({
+        buildingName: 'برج النيل',
+        unitNumber: '302',
+        ownerName: 'أ. محمد علي',
+        asOfDate: '2026-05-01',
+        currency: 'ج.م',
+        totalBilled: 5000,
+        totalPaid: 3500,
+        outstandingBalance: 1500,
+        advanceCredit: 0,
+      });
+      assert(unitMsg.includes('1,500 ج.م') && unitMsg.includes('شقة 302'), 'Unit statement WA message incomplete');
+
+      const ownerMsg = buildConsolidatedOwnerWhatsAppMessage({
+        buildingName: 'برج النيل',
+        ownerName: 'م. أحمد',
+        asOfDate: '2026-05-01',
+        currency: 'ج.م',
+        units: [
+          { unitNumber: '101', outstanding: 0, advanceCredit: 500 },
+          { unitNumber: '102', outstanding: 1200, advanceCredit: 0 },
+        ],
+        totalOutstanding: 1200,
+        totalAdvanceCredit: 500,
+      });
+      assert(ownerMsg.includes('شقة 101') && ownerMsg.includes('شقة 102'), 'Consolidated WA message incomplete');
+
+      const inviteMsg = buildInviteWhatsAppMessage({
+        buildingName: 'برج النيل',
+        roleLabel: 'مستأجر',
+        unitLabel: 'شقة 201',
+        inviteCode: 'MK-INV-1234',
+        joinUrl: 'https://app.mkbuilding.com/join?b=b1&c=MK-INV-1234',
+      });
+      const waUrl = buildWhatsAppShareUrl(inviteMsg, '0100-123-4567');
+      assert(waUrl.startsWith('https://wa.me/201001234567?text='), `Unexpected WA URL: ${waUrl}`);
+
+      return `Verified Egypt phone normalization (+20), canonical wa.me URL, and all 4 Arabic WhatsApp templates`;
+    }
+  );
+
+  // PF-25: Live Operating Mode Payment Proof Validation & Role Mapping
+  await runTest(
+    'PF-25',
+    'Live Proof Upload Security Validation (MIME Allowlist, 5 MiB Cap, Path Sanitization) & Role Mapping',
+    async () => {
+      const okJpg = validatePaymentProofFile({
+        name: '../../evil/instapay receipt 01.jpg',
+        type: 'image/jpeg',
+        size: 120_000,
+      });
+      assert(
+        okJpg.ok && !okJpg.safeFileName.includes('..') && !okJpg.safeFileName.includes('/'),
+        `Path traversal not sanitized: ${JSON.stringify(okJpg)}`
+      );
+
+      const okPdf = validatePaymentProofFile({
+        name: 'bank-transfer.pdf',
+        type: 'application/pdf',
+        size: 5 * 1024 * 1024,
+      });
+      assert(okPdf.ok, 'Exact 5 MiB PDF must be allowed');
+
+      const badSvg = validatePaymentProofFile({
+        name: 'xss.svg',
+        type: 'image/svg+xml',
+        size: 1024,
+      });
+      assert(!badSvg.ok, 'SVG must be rejected to prevent XSS');
+
+      const badHtml = validatePaymentProofFile({
+        name: 'phish.html',
+        type: 'text/html',
+        size: 512,
+      });
+      assert(!badHtml.ok, 'HTML must be rejected');
+
+      const tooBig = validatePaymentProofFile({
+        name: 'huge.png',
+        type: 'image/png',
+        size: 5 * 1024 * 1024 + 1,
+      });
+      assert(!tooBig.ok, 'Files > 5 MiB must be rejected');
+
+      const emptyFile = validatePaymentProofFile({
+        name: 'empty.png',
+        type: 'image/png',
+        size: 0,
+      });
+      assert(!emptyFile.ok, 'Empty 0-byte files must be rejected');
+
+      assert(mapBackendRoleToUiRole('association_president') === 'رئيس اتحاد الملاك', 'President mapping');
+      assert(mapBackendRoleToUiRole('treasurer') === 'أمين الصندوق', 'Treasurer mapping');
+      assert(mapBackendRoleToUiRole('manager') === 'عضو مجلس إدارة', 'Manager mapping');
+      assert(mapBackendRoleToUiRole('auditor') === 'عضو مجلس إدارة', 'Auditor mapping');
+      assert(mapBackendRoleToUiRole('owner') === 'مالك وحدة', 'Owner mapping');
+      assert(mapBackendRoleToUiRole('tenant') === 'مستأجر', 'Tenant mapping');
+
+      return `Allowed JPG/PDF <=5MiB with path sanitization, blocked SVG/HTML/>5MiB/0B, verified all role mappings`;
+    }
+  );
+
+  // PF-26: Live Hub Bootstrap, Hosting Headers & Safe Browser API Static Audit
+  await runTest(
+    'PF-26',
+    'Live Mode Static Audit: Hub Bootstrap, Strict Hosting CSP/HSTS Headers & Zero window.open/alert',
+    async () => {
+      const root = process.cwd();
+      const hubBoot = fs.readFileSync(path.join(root, 'ops/mk-hub-bootstrap.sh'), 'utf8');
+      assert(
+        hubBoot.includes('set -euo pipefail') &&
+          hubBoot.includes('firebase-hub/firebase.json') &&
+          !hubBoot.includes('allUsers'),
+        'ops/mk-hub-bootstrap.sh missing strict bash guards or Hub config deployment'
+      );
+
+      const hubHosting = fs.readFileSync(path.join(root, 'firebase-hub/firebase.json'), 'utf8');
+      assert(
+        hubHosting.includes('Strict-Transport-Security') &&
+          hubHosting.includes('Content-Security-Policy') &&
+          hubHosting.includes('X-Frame-Options') &&
+          hubHosting.includes('DENY'),
+        'firebase-hub/firebase.json missing mandatory security headers'
+      );
+
+      for (const rel of [
+        'src/screens/AuthEntryScreen.tsx',
+        'src/services/hubDirectoryService.ts',
+        'src/services/tenantLiveRepository.ts',
+      ]) {
+        assert(fs.existsSync(path.join(root, rel)), `Missing Live Mode module: ${rel}`);
+      }
+
+      const walk = (dir: string): string[] =>
+        fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+          const full = path.join(dir, entry.name);
+          return entry.isDirectory() ? walk(full) : [full];
+        });
+      for (const file of walk(path.join(root, 'src'))) {
+        if (!/\.(ts|tsx)$/.test(file)) continue;
+        const txt = fs.readFileSync(file, 'utf8');
+        const stripped = txt.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+        assert(!stripped.includes('window.alert('), `Forbidden window.alert() in ${file}`);
+        assert(!stripped.includes('window.open('), `Forbidden window.open() in ${file}`);
+      }
+
+      return `Verified Hub bootstrap script, Hub Hosting CSP/HSTS/X-Frame-Options, Live Mode modules, and zero window.open/alert`;
     }
   );
 

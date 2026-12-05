@@ -1,0 +1,109 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 4 / Global Safety Net: Default-deny catch-all first
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- HARDENED PRIMITIVES ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    // Bootstrapped platform owner admin (verified email mandatory)
+    function isPlatformAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email == 'minakhairat1@gmail.com';
+    }
+
+    // Pillar 2: Standalone Validation Blueprint for HubUserProfile
+    function isValidHubUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'preferredLocale', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'preferredLocale', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.preferredLocale is string && data.preferredLocale.size() <= 5
+        && (data.preferredLocale == 'ar' || data.preferredLocale == 'en')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- USER PROFILE & BUILDING LINKS (STRICT SELF-ONLY, ZERO FINANCIAL DATA) ---
+    match /users/{uid} {
+      allow list: if false;
+      allow get: if isValidId(uid) && (isOwner(uid) || isPlatformAdmin());
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidHubUserProfile(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid)
+        && isValidHubUserProfile(incoming(), uid)
+        && (
+          isPlatformAdmin() || (
+            isOwner(uid)
+            && incoming().uid == existing().uid
+            && incoming().createdAt == existing().createdAt
+            && incoming().updatedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'preferredLocale', 'updatedAt'])
+          )
+        );
+      allow delete: if false;
+
+      match /buildingLinks/{buildingId} {
+        allow get: if isValidId(uid) && isValidId(buildingId) && (isOwner(uid) || isPlatformAdmin());
+        allow list: if isValidId(uid) && (isOwner(uid) || isPlatformAdmin());
+        // Written exclusively by Hub Cloud Functions after verified 4-factor pairing or invite redemption
+        allow create, update, delete: if false;
+      }
+    }
+
+    // --- BUILDING PUBLIC ROUTING DIRECTORY (NO COLLECTION LISTING, E1-DEF-007) ---
+    match /buildings/{buildingId} {
+      allow list: if false;
+      allow get: if isValidId(buildingId)
+        && isVerifiedUser()
+        && (
+          isPlatformAdmin() ||
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)/buildingLinks/$(buildingId))
+        );
+      allow create, update, delete: if false;
+    }
+
+    // --- SERVER-ONLY PAIRING SESSIONS, PROJECT DEDUP LOCKS & HUB AUDIT LOGS ---
+    match /pairingSessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    match /pairedTenantProjects/{projectId} {
+      allow read, write: if false;
+    }
+
+    match /hubAuditLogs/{logId} {
+      allow read, write: if false;
+    }
+  }
+}

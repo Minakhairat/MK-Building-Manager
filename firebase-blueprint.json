@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "HubUserProfile": {
+      "title": "HubUserProfile",
+      "description": "Global non-financial platform user profile stored in the Central Hub. Never stores building financial ledgers or unit balances.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "User display name in Arabic or Latin."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254,
+          "description": "Verified email address."
+        },
+        "preferredLocale": {
+          "type": "string",
+          "enum": ["ar", "en"],
+          "maxLength": 5,
+          "description": "Preferred UI locale."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when profile was last updated."
+        }
+      },
+      "required": ["uid", "fullName", "email", "preferredLocale", "createdAt", "updatedAt"]
+    },
+    "HubBuildingLink": {
+      "title": "HubBuildingLink",
+      "description": "User-scoped routing link connecting a Hub account to an independent Sovereign Building Firebase project. Contains zero financial data.",
+      "type": "object",
+      "properties": {
+        "buildingId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique building identifier in Hub directory."
+        },
+        "buildingName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140,
+          "description": "Arabic/Latin display name of the building."
+        },
+        "roleHint": {
+          "type": "string",
+          "enum": ["association_president", "treasurer", "manager", "auditor", "owner", "tenant"],
+          "maxLength": 32,
+          "description": "Display-only role hint (authoritative RBAC lives strictly in the building's own Sovereign Firebase project)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "active", "revoked"],
+          "maxLength": 16,
+          "description": "Routing link status."
+        },
+        "linkedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when building link was established."
+        }
+      },
+      "required": ["buildingId", "buildingName", "roleHint", "status", "linkedAt"]
+    },
+    "HubBuildingDirectory": {
+      "title": "HubBuildingDirectory",
+      "description": "Public routing metadata for an independent Sovereign Building Firebase project. Never listed publicly and never stores financial records.",
+      "type": "object",
+      "properties": {
+        "buildingId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Building routing ID."
+        },
+        "buildingName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 140,
+          "description": "Building display name."
+        },
+        "city": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "City name."
+        },
+        "district": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "District name."
+        },
+        "ownerUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Hub UID of the independent building owner."
+        },
+        "deploymentMode": {
+          "type": "string",
+          "enum": ["sovereign-blaze", "spark-sandbox"],
+          "maxLength": 32,
+          "description": "Deployment tier of the independent building Firebase project."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending_pairing", "awaiting_owner_confirmation", "active", "suspended"],
+          "maxLength": 32,
+          "description": "Lifecycle status of the building routing entry."
+        }
+      },
+      "required": ["buildingId", "buildingName", "ownerUid", "deploymentMode", "status"]
+    },
+    "HubPairingSession": {
+      "title": "HubPairingSession",
+      "description": "Server-only ephemeral 4-factor auto-pairing session. Zero client read/write access.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 128 },
+        "buildingId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "maxLength": 32 }
+      },
+      "required": ["sessionId", "buildingId", "ownerUid", "status"]
+    },
+    "HubPairedTenantProject": {
+      "title": "HubPairedTenantProject",
+      "description": "Server-only uniqueness lock preventing duplicate pairing of the same Sovereign Firebase projectId.",
+      "type": "object",
+      "properties": {
+        "tenantProjectId": { "type": "string", "maxLength": 128 },
+        "buildingId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["tenantProjectId", "buildingId"]
+    },
+    "HubAuditLog": {
+      "title": "HubAuditLog",
+      "description": "Server-only Hub pairing & security audit trail.",
+      "type": "object",
+      "properties": {
+        "eventType": { "type": "string", "maxLength": 64 },
+        "actorUid": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["eventType", "actorUid"]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/HubUserProfile" },
+      "description": "Strict self-only Global Identity profile for each verified Hub user."
+    },
+    "/users/{uid}/buildingLinks/{buildingId}": {
+      "schema": { "$ref": "#/entities/HubBuildingLink" },
+      "description": "User's personal list of linked independent building projects."
+    },
+    "/buildings/{buildingId}": {
+      "schema": { "$ref": "#/entities/HubBuildingDirectory" },
+      "description": "Non-enumerable building routing metadata readable only by users holding a verified buildingLink."
+    },
+    "/pairingSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/HubPairingSession" },
+      "description": "Server-only 4-factor pairing session state."
+    },
+    "/pairedTenantProjects/{projectId}": {
+      "schema": { "$ref": "#/entities/HubPairedTenantProject" },
+      "description": "Server-only project deduplication lock."
+    },
+    "/hubAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/HubAuditLog" },
+      "description": "Server-only immutable audit log."
+    }
+  }
+}

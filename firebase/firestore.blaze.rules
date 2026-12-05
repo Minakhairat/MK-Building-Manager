@@ -223,8 +223,23 @@ service cloud.firestore {
         || (isActiveMember() && resource.data.submittedByUid == request.auth.uid);
       allow create: if isActiveMember()
         && memberDoc().data.permissions.canSubmitPaymentProof == true
+        && request.resource.data.keys().hasAll([
+          'submissionId', 'submittedByUid', 'unitAllocations', 'totalClaimedMinor',
+          'targetAccountId', 'transferReference', 'transferDate', 'status', 'createdAt'
+        ])
+        && request.resource.data.keys().hasOnly([
+          'submissionId', 'submittedByUid', 'unitAllocations', 'totalClaimedMinor',
+          'targetAccountId', 'transferReference', 'transferDate', 'status', 'createdAt',
+          'proofStoragePath', 'notes'
+        ])
         && request.resource.data.submittedByUid == request.auth.uid
         && request.resource.data.status == 'submitted'
+        && request.resource.data.targetAccountId in ['cash', 'bank']
+        && request.resource.data.transferReference is string
+        && request.resource.data.transferReference.size() >= 1
+        && request.resource.data.transferReference.size() <= 120
+        && request.resource.data.transferDate is string
+        && request.resource.data.transferDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
         && request.resource.data.totalClaimedMinor is int
         && request.resource.data.totalClaimedMinor > 0
         && request.resource.data.unitAllocations is list

@@ -1,5 +1,10 @@
 import React, { useEffect, useState } from 'react';
-import { Download, FileSpreadsheet, Plus, Printer } from 'lucide-react';
+import { Copy, Download, FileSpreadsheet, MessageCircle, Plus, Printer } from 'lucide-react';
+import {
+  buildInviteWhatsAppMessage,
+  buildWhatsAppShareUrl,
+  copyShareText,
+} from '../utils/whatsappShare';
 import type {
   AllocationMethod,
   BankOverdraftPolicy,
@@ -405,15 +410,19 @@ export const InvitationsQrScreen: React.FC<{
     building.invitations.find((i) => i.id === selectedId) ??
     building.invitations[0];
 
+  const [copiedInv, setCopiedInv] = useState(false);
+
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
     if (!inviteeName.trim()) return;
+    const expiryDate = new Date(`${getTodayIsoDate()}T00:00:00Z`);
+    expiryDate.setUTCDate(expiryDate.getUTCDate() + 30);
     onAddInvitation({
       inviteeName: inviteeName.trim(),
       phone: phone.trim() || '0100-000-0000',
       unitCode: unitCode || 'A-101',
       role,
-      expiresAt: '2026-12-31',
+      expiresAt: expiryDate.toISOString().slice(0, 10),
     });
     setInviteeName('');
     setPhone('');
@@ -547,6 +556,46 @@ export const InvitationsQrScreen: React.FC<{
                   صالح حتى {activeInv.expiresAt}
                 </div>
               </div>
+              {(() => {
+                const origin =
+                  typeof window !== 'undefined' ? window.location.origin : 'https://app.mkbuilding.com';
+                const joinUrl = `${origin}/join?b=${encodeURIComponent(building.id)}&c=${encodeURIComponent(activeInv.code)}`;
+                const inviteMsg = buildInviteWhatsAppMessage({
+                  buildingName: building.name,
+                  roleLabel: activeInv.role,
+                  unitLabel: `شقة ${activeInv.unitCode}`,
+                  inviteCode: activeInv.code,
+                  joinUrl,
+                  expiresAt: activeInv.expiresAt,
+                });
+                return (
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-2 w-full">
+                    <a
+                      href={buildWhatsAppShareUrl(inviteMsg, activeInv.phone)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-emerald-700 text-white text-xs font-semibold rounded-lg hover:bg-emerald-800 whitespace-nowrap"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                      <span>إرسال الدعوة عبر واتساب</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await copyShareText(inviteMsg);
+                        if (ok) {
+                          setCopiedInv(true);
+                          setTimeout(() => setCopiedInv(false), 2000);
+                        }
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 bg-white text-slate-700 text-xs font-medium rounded-lg hover:bg-slate-50 whitespace-nowrap"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>{copiedInv ? 'تم النسخ' : 'نسخ النص'}</span>
+                    </button>
+                  </div>
+                );
+              })()}
             </>
           ) : (
             <div className="text-sm text-slate-500">اختر دعوة لمعاينة رمز QR.</div>

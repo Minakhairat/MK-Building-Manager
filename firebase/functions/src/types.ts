@@ -57,6 +57,7 @@ export interface TenantMetadataDoc {
   };
   maintenanceMode: boolean;
   invitePepper: string;
+  ownerBootstrapLocked?: boolean;
 }
 
 export interface UnitDoc {

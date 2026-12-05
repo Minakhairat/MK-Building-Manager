@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   FilePlus2,
+  MessageCircle,
   Plus,
   Printer,
   RotateCcw,
@@ -11,6 +12,10 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
+import {
+  buildReceiptWhatsAppMessage,
+  buildWhatsAppShareUrl,
+} from '../utils/whatsappShare';
 import type {
   AllocationMethod,
   BudgetLine,
@@ -2057,7 +2062,32 @@ export const PaymentsScreen: React.FC<{
               </div>
             </dl>
 
-            <div className="no-print flex items-center justify-end gap-2 pt-2">
+            <div className="no-print flex flex-wrap items-center justify-end gap-2 pt-2">
+              {(() => {
+                const u = building.units.find((x) => x.id === previewReceipt.unitId);
+                const p = building.people.find((x) => x.id === previewReceipt.ownerId);
+                const msg = buildReceiptWhatsAppMessage({
+                  buildingName: building.name,
+                  receiptNumber: previewReceipt.receiptNumber,
+                  unitNumber: u?.code ?? previewReceipt.unitId,
+                  payerName: p?.name ?? 'مالك الوحدة',
+                  amount: previewReceipt.amountEgp,
+                  currency: 'ج.م',
+                  paymentDate: previewReceipt.issuedAt,
+                  paymentMethodLabel: previewReceipt.method,
+                });
+                return (
+                  <a
+                    href={buildWhatsAppShareUrl(msg, p?.phone)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-2 border border-emerald-600 bg-emerald-50 rounded-lg text-xs font-semibold text-emerald-900 hover:bg-emerald-100 whitespace-nowrap shrink-0"
+                  >
+                    <MessageCircle className="w-4 h-4" />
+                    <span>مشاركة واتساب</span>
+                  </a>
+                );
+              })()}
               <button
                 type="button"
                 onClick={() => window.print()}

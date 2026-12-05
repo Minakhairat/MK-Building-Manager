@@ -56,6 +56,7 @@ export default defineConfig(({command}) => {
         },
         workbox: {
           // ADR-009 / E-01: Precache static app shell ONLY; NEVER cache tenant financial data or auth tokens
+          maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           runtimeCaching: [
             {
