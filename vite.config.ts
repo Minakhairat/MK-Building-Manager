@@ -21,7 +21,7 @@ export default defineConfig(({command}) => {
           'pwa-maskable-512x512.png',
         ],
         manifest: {
-          id: './',
+          id: './?app=mk-building-manager',
           name: 'MK Building Manager — إدارة العقارات واتحادات الملاك',
           short_name: 'MK Manager',
           description:
@@ -55,7 +55,8 @@ export default defineConfig(({command}) => {
           ],
         },
         workbox: {
-          // ADR-009 / E-01: Precache static app shell ONLY; NEVER cache tenant financial data, auth tokens, or internal captures
+          // ADR-009 / E-01: Precache static app shell ONLY; unique cacheId prevents GitHub Pages SW collisions with MK Hub
+          cacheId: 'mk-building-manager',
           maximumFileSizeToCacheInBytes: 4 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['assets/aistudio/**', '**/aistudio/**'],
@@ -69,7 +70,7 @@ export default defineConfig(({command}) => {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
               handler: 'StaleWhileRevalidate',
               options: {
-                cacheName: 'google-fonts-cache',
+                cacheName: 'mk-bm-google-fonts',
                 expiration: {
                   maxEntries: 20,
                   maxAgeSeconds: 60 * 60 * 24 * 365,
@@ -83,7 +84,7 @@ export default defineConfig(({command}) => {
               urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
               handler: 'CacheFirst',
               options: {
-                cacheName: 'gstatic-fonts-cache',
+                cacheName: 'mk-bm-gstatic-fonts',
                 expiration: {
                   maxEntries: 40,
                   maxAgeSeconds: 60 * 60 * 24 * 365,

@@ -69,11 +69,10 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
 }) => {
   const isTenant = activeRole === 'مستأجر';
 
-  // Pick appropriate visible units based on role & explicit scope
+  // Pick appropriate visible units based on role & explicit scope (fail-closed)
   const visibleUnits = useMemo(() => {
-    if (allowedUnitIds && allowedUnitIds.length > 0) {
-      const scoped = building.units.filter((u) => allowedUnitIds.includes(u.id));
-      if (scoped.length > 0) return scoped;
+    if (allowedUnitIds !== undefined) {
+      return building.units.filter((u) => allowedUnitIds.includes(u.id));
     }
     if (isTenant) {
       const leased = building.units.filter((u) => u.status === 'مؤجرة' || Boolean(u.tenantId));
@@ -87,7 +86,7 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
   }, [building.units, isTenant, allowedUnitIds]);
 
   const activeUnit =
-    visibleUnits.find((u) => u.id === selectedUnitId) ?? visibleUnits[0] ?? building.units[0];
+    visibleUnits.find((u) => u.id === selectedUnitId) ?? visibleUnits[0];
 
   const [showPayModal, setShowPayModal] = useState(false);
   const [payAmount, setPayAmount] = useState('');

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Copy,
   KeyRound,
+  LogIn,
   QrCode,
   ShieldCheck,
   Terminal,
@@ -15,7 +16,7 @@ import type { BuildingData, DemoRole, ScreenId } from '../types';
 import { getTodayIsoDate } from '../utils/calculations';
 import { copyShareText } from '../utils/whatsappShare';
 import type { HubUserProfile } from '../services/hubAuthService';
-import { getHubPlatformIdToken } from '../services/hubAuthService';
+import { getHubPlatformIdToken, signInWithHubGoogle } from '../services/hubAuthService';
 import {
   confirmLiveOwnerAccess,
   createLiveBuildingPairingSession,
@@ -64,7 +65,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
   const [address, setAddress] = useState('');
   const [totalFloors, setTotalFloors] = useState(8);
   const [mode, setMode] = useState<'spark-live' | 'sovereign-blaze' | 'spark-sandbox'>(
-    liveHubUser ? 'spark-live' : 'sovereign-blaze'
+    'spark-live'
   );
   const [fieldErrors, setFieldErrors] = useState<{ name?: string; city?: string; step2?: string }>({});
 
@@ -118,6 +119,8 @@ export const BuildingOnboardingWizardScreen: React.FC<{
       errs.city = 'يرجى إدخال اسم المدينة (حرفين على الأقل).';
     }
     setFieldErrors(errs);
+    const firstErr = errs.name ?? errs.city ?? null;
+    setWizardError(firstErr);
     return Object.keys(errs).length === 0;
   };
 
@@ -237,35 +240,64 @@ export const BuildingOnboardingWizardScreen: React.FC<{
         </p>
       </div>
 
-      {/* Stepper Indicator */}
-      <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
-        {[
-          { num: 1, label: 'بيانات العمارة' },
-          { num: 2, label: 'ميثاق الملكية' },
-          { num: 3, label: 'الربط التلقائي' },
-          { num: 4, label: 'جاهز للتشغيل' },
-        ].map((item) => {
-          const active = step === item.num;
-          const done = step > item.num;
-          return (
-            <div
-              key={item.num}
-              className={`border rounded-xl p-2 sm:p-3 text-center transition-colors min-w-0 ${
-                active
-                  ? 'bg-teal-50 border-teal-600 text-teal-900'
-                  : done
-                    ? 'bg-white border-emerald-300 text-emerald-800'
-                    : 'bg-white border-slate-200 text-slate-400'
-              }`}
-            >
-              <div className="font-mono-num text-[11px] sm:text-xs font-bold">
-                {done ? '✓' : `0${item.num}`}
+      {/* Stepper Indicator — 2 steps for instant free creation, 4 steps for advanced independent project */}
+      {mode === 'spark-live' ? (
+        <div className="grid grid-cols-2 gap-2">
+          {[
+            { num: 1, label: 'بيانات العمارة' },
+            { num: 4, label: 'جاهز للتشغيل' },
+          ].map((item, idx) => {
+            const active = step === item.num;
+            const done = step > item.num;
+            return (
+              <div
+                key={item.num}
+                className={`border rounded-xl p-2.5 sm:p-3 text-center transition-colors min-w-0 ${
+                  active
+                    ? 'bg-teal-50 border-teal-600 text-teal-900'
+                    : done
+                      ? 'bg-white border-emerald-300 text-emerald-800'
+                      : 'bg-white border-slate-200 text-slate-400'
+                }`}
+              >
+                <div className="font-mono-num text-[11px] sm:text-xs font-bold">
+                  {done ? '✓' : `0${idx + 1}`}
+                </div>
+                <div className="text-[11px] sm:text-xs font-semibold mt-0.5 truncate">{item.label}</div>
               </div>
-              <div className="text-[10px] sm:text-xs font-semibold mt-0.5 truncate">{item.label}</div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="grid grid-cols-4 gap-1.5 sm:gap-2">
+          {[
+            { num: 1, label: 'بيانات العمارة' },
+            { num: 2, label: 'ميثاق الملكية' },
+            { num: 3, label: 'الربط التلقائي' },
+            { num: 4, label: 'جاهز للتشغيل' },
+          ].map((item) => {
+            const active = step === item.num;
+            const done = step > item.num;
+            return (
+              <div
+                key={item.num}
+                className={`border rounded-xl p-2 sm:p-3 text-center transition-colors min-w-0 ${
+                  active
+                    ? 'bg-teal-50 border-teal-600 text-teal-900'
+                    : done
+                      ? 'bg-white border-emerald-300 text-emerald-800'
+                      : 'bg-white border-slate-200 text-slate-400'
+                }`}
+              >
+                <div className="font-mono-num text-[11px] sm:text-xs font-bold">
+                  {done ? '✓' : `0${item.num}`}
+                </div>
+                <div className="text-[10px] sm:text-xs font-semibold mt-0.5 truncate">{item.label}</div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Step 1: Building Details */}
       {step === 1 && (
@@ -683,8 +715,34 @@ export const JoinBuildingScreen: React.FC<{
   const [buildingIdInput, setBuildingIdInput] = useState(initialBuildingId);
   const [fullName, setFullName] = useState(liveHubUser?.displayName ?? '');
   const [busy, setBusy] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<{ fullName?: string; inviteCode?: string }>({});
+
+  useEffect(() => {
+    if (initialInviteCode) setInviteCode(initialInviteCode);
+  }, [initialInviteCode]);
+
+  useEffect(() => {
+    if (initialBuildingId) setBuildingIdInput(initialBuildingId);
+  }, [initialBuildingId]);
+
+  useEffect(() => {
+    if (liveHubUser?.displayName && !fullName.trim()) {
+      setFullName(liveHubUser.displayName);
+    }
+  }, [liveHubUser?.displayName, fullName]);
+
+  const isConsumedInSession = (codeUpper: string): boolean => {
+    try {
+      const raw = sessionStorage.getItem('mk_bm_consumed_demo_invites');
+      if (!raw) return false;
+      const list = JSON.parse(raw) as unknown;
+      return Array.isArray(list) && list.includes(codeUpper);
+    } catch {
+      return false;
+    }
+  };
 
   const allInvites = useMemo(
     () =>
@@ -695,9 +753,28 @@ export const JoinBuildingScreen: React.FC<{
   );
 
   const sampleInvites = useMemo(
-    () => allInvites.filter((item) => item.invite.status === 'نشطة'),
+    () =>
+      allInvites.filter(
+        (item) =>
+          item.invite.status === 'نشطة' &&
+          !isConsumedInSession(item.invite.code.trim().toUpperCase())
+      ),
     [allInvites]
   );
+
+  const isLiveBuildingTarget = /^BLD-[A-Z0-9]+$/.test(buildingIdInput.trim().toUpperCase());
+
+  const handleSignInForJoin = async () => {
+    setError(null);
+    setSigningIn(true);
+    try {
+      await signInWithHubGoogle();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول بحساب جوجل.');
+    } finally {
+      setSigningIn(false);
+    }
+  };
 
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -713,6 +790,11 @@ export const JoinBuildingScreen: React.FC<{
     }
     setFieldErrors(errs);
     if (Object.keys(errs).length > 0) return;
+
+    if (!liveHubUser && isLiveBuildingTarget) {
+      setError('هذه دعوة لعمارة حقيقية — يرجى تسجيل الدخول بحساب جوجل أولاً ثم الضغط على تأكيد الانضمام.');
+      return;
+    }
 
     // Live Join (Free Spark Workspace first, then Sovereign Blaze fallback) when signed in with BLD-... ID
     if (liveHubUser && /^BLD-[A-Z0-9]+$/.test(buildingIdInput.trim().toUpperCase())) {
@@ -775,7 +857,7 @@ export const JoinBuildingScreen: React.FC<{
       setError('كود الدعوة غير صحيح. تأكد من الكود أو اختر دعوة نشطة من الأمثلة أدناه.');
       return;
     }
-    if (found.invite.status === 'مستخدمة') {
+    if (found.invite.status === 'مستخدمة' || isConsumedInSession(cleaned)) {
       setError('تم استخدام كود الدعوة هذا مسبقًا ولا يمكن إعادة استخدامه (كل كود صالح لاستخدام واحد فقط).');
       return;
     }
@@ -823,7 +905,33 @@ export const JoinBuildingScreen: React.FC<{
           </div>
         )}
 
-        {liveHubUser && (
+        {initialInviteCode && (
+          <div className="p-3 bg-teal-50 border border-teal-200 rounded-lg text-xs text-teal-900 flex items-center gap-2">
+            <QrCode className="w-4 h-4 text-teal-700 shrink-0" />
+            <span>
+              تمت قراءة رابط الدعوة (QR) تلقائياً — أدخل اسمك الكامل واضغط «تأكيد الانضمام للعمارة».
+            </span>
+          </div>
+        )}
+
+        {!liveHubUser && isLiveBuildingTarget && (
+          <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl space-y-2.5">
+            <div className="text-xs font-semibold text-amber-900">
+              هذه دعوة لعمارة حقيقية — سجّل الدخول بحساب جوجل لإتمام تفعيل الدعوة:
+            </div>
+            <button
+              type="button"
+              disabled={signingIn}
+              onClick={() => void handleSignInForJoin()}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 disabled:opacity-50"
+            >
+              <LogIn className="w-4 h-4" />
+              <span>{signingIn ? 'جارٍ تسجيل الدخول...' : 'تسجيل الدخول بحساب جوجل'}</span>
+            </button>
+          </div>
+        )}
+
+        {(liveHubUser || buildingIdInput.trim().length > 0) && (
           <label className="block space-y-1">
             <span className="text-xs font-medium text-slate-700">معرّف العمارة (يُملأ تلقائيًا من رابط QR)</span>
             <input

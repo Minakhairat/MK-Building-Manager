@@ -31,6 +31,13 @@ jobs:
 
       - name: Build production PWA
         run: npm run build
+        env:
+          VITE_HUB_FIREBASE_PROJECT_ID: ${{ secrets.VITE_HUB_FIREBASE_PROJECT_ID }}
+          VITE_HUB_FIREBASE_API_KEY: ${{ secrets.VITE_HUB_FIREBASE_API_KEY }}
+          VITE_HUB_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_HUB_FIREBASE_AUTH_DOMAIN }}
+          VITE_HUB_FIREBASE_APP_ID: ${{ secrets.VITE_HUB_FIREBASE_APP_ID }}
+          VITE_HUB_FIRESTORE_DATABASE_ID: ${{ secrets.VITE_HUB_FIRESTORE_DATABASE_ID }}
+          VITE_HUB_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_HUB_FIREBASE_STORAGE_BUCKET }}
 
       - name: Ensure SPA fallback for custom domains
         run: cp dist/index.html dist/404.html

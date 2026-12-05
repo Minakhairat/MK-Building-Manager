@@ -44,7 +44,7 @@ import {
  * - Switching to a building exchanges the Hub ID token for an in-memory Tenant Auth session.
  */
 
-const HUB_APP_NAME = 'mk-hub-platform';
+const HUB_APP_NAME = 'mk-building-manager-app';
 
 let hubAppInstance: FirebaseApp | null = null;
 let hubAuthInstance: Auth | null = null;

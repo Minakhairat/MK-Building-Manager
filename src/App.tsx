@@ -185,21 +185,55 @@ export interface ActionOutcome {
   error?: string;
 }
 
+function readInitialQrJoinParams(): { code: string; buildingId: string; isJoin: boolean } {
+  if (typeof window === 'undefined') return { code: '', buildingId: '', isJoin: false };
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get('c')?.trim() ?? '';
+  const buildingId = params.get('b')?.trim() ?? '';
+  const isJoin = window.location.pathname.includes('/join') || Boolean(code);
+  return { code, buildingId, isJoin };
+}
+
+function hydrateInitialDemoBuildings(): BuildingData[] {
+  try {
+    const raw = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('mk_bm_consumed_demo_invites') : null;
+    if (!raw) return INITIAL_BUILDINGS;
+    const consumed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(consumed) || consumed.length === 0) return INITIAL_BUILDINGS;
+    const consumedSet = new Set(consumed.map((c) => String(c).trim().toUpperCase()));
+    return INITIAL_BUILDINGS.map((b) => ({
+      ...b,
+      invitations: b.invitations.map((inv) =>
+        consumedSet.has(inv.code.trim().toUpperCase())
+          ? { ...inv, status: 'مستخدمة' as const }
+          : inv
+      ),
+    }));
+  } catch {
+    return INITIAL_BUILDINGS;
+  }
+}
+
 export const App: React.FC = () => {
-  const [buildings, setBuildings] = useState<BuildingData[]>(INITIAL_BUILDINGS);
-  const [activeBuildingId, setActiveBuildingId] = useState<string>(
-    INITIAL_BUILDINGS[0].id
+  const initialQr = React.useMemo(() => readInitialQrJoinParams(), []);
+  const [buildings, setBuildings] = useState<BuildingData[]>(() => hydrateInitialDemoBuildings());
+  const [activeBuildingId, setActiveBuildingId] = useState<string>(() =>
+    initialQr.buildingId && INITIAL_BUILDINGS.some((b) => b.id === initialQr.buildingId)
+      ? initialQr.buildingId
+      : INITIAL_BUILDINGS[0].id
   );
   const [activeRole, setActiveRole] = useState<DemoRole>('رئيس اتحاد الملاك');
-  const [activeScreen, setActiveScreen] = useState<ScreenId>('login');
+  const [activeScreen, setActiveScreen] = useState<ScreenId>(() =>
+    initialQr.isJoin ? 'join-building' : 'login'
+  );
   const [selectedOwnerId, setSelectedOwnerId] = useState<string>(
     INITIAL_BUILDINGS[0].people[0].id
   );
   const [selectedUnitId, setSelectedUnitId] = useState<string>(
     INITIAL_BUILDINGS[0].units[0].id
   );
-  const [pendingJoinCode, setPendingJoinCode] = useState<string>('');
-  const [pendingJoinBuildingId, setPendingJoinBuildingId] = useState<string>('');
+  const [pendingJoinCode, setPendingJoinCode] = useState<string>(initialQr.code);
+  const [pendingJoinBuildingId, setPendingJoinBuildingId] = useState<string>(initialQr.buildingId);
   const [joinedDemoScope, setJoinedDemoScope] = useState<{
     buildingId: string;
     ownerId?: string;
@@ -252,29 +286,18 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  // Cleanly handle /join?b=...&c=... links and strip sensitive query codes from browser URL immediately
+  // Strip sensitive invite query codes from browser URL while preserving subpath (works on GitHub Pages & custom domains)
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get('c')?.trim();
-    const bId = params.get('b')?.trim();
-    if (window.location.pathname.includes('/join') || code) {
-      if (code) setPendingJoinCode(code);
-      if (bId) {
-        setPendingJoinBuildingId(bId);
-        if (buildings.some((b) => b.id === bId)) {
-          setActiveBuildingId(bId);
-        }
-      }
-      setActiveScreen('join-building');
+    if (initialQr.isJoin) {
       try {
-        window.history.replaceState({}, document.title, '/');
+        const cleanPath = window.location.pathname.replace(/\/join\/?$/, '/') || '/';
+        window.history.replaceState({}, document.title, cleanPath);
       } catch {
         // Ignore in restricted iframe histories
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [initialQr.isJoin]);
 
   const refreshHubBuildings = async () => {
     if (!hubUser) return;
@@ -623,6 +646,8 @@ export const App: React.FC = () => {
     };
     setBuildings((prev) => [...prev, newBuilding]);
     setActiveBuildingId(newId);
+    setActiveRole('رئيس اتحاد الملاك');
+    setJoinedDemoScope(null);
     setSelectedOwnerId('');
     setSelectedUnitId('');
   };
@@ -2023,7 +2048,11 @@ export const App: React.FC = () => {
               : 'dashboard'
           );
         }}
-        onOpenWizard={() => setActiveScreen('onboarding-wizard')}
+        onOpenWizard={() => {
+          setJoinedDemoScope(null);
+          setActiveRole('رئيس اتحاد الملاك');
+          setActiveScreen('onboarding-wizard');
+        }}
         onOpenJoin={() => setActiveScreen('join-building')}
       />
     );
@@ -2101,9 +2130,19 @@ export const App: React.FC = () => {
                 }
                 return;
               }
-              // A5: Mark demo invite as consumed (single-use) and bind session to invited unit/owner
+              // A5: Mark demo invite as consumed (single-use in state + sessionStorage) and bind session to invited unit/owner
               const normalizedCode = inviteCode?.trim().toUpperCase();
               if (normalizedCode) {
+                try {
+                  const raw = sessionStorage.getItem('mk_bm_consumed_demo_invites');
+                  const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+                  const nextList = Array.isArray(parsed)
+                    ? Array.from(new Set([...parsed.map(String), normalizedCode]))
+                    : [normalizedCode];
+                  sessionStorage.setItem('mk_bm_consumed_demo_invites', JSON.stringify(nextList));
+                } catch {
+                  // Ignore storage restrictions
+                }
                 const usedAt = getTodayIsoDate();
                 setBuildings((prev) =>
                   prev.map((b) =>

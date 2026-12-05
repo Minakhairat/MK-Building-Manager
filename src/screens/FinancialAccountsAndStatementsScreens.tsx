@@ -652,7 +652,7 @@ export const UnitStatementScreen: React.FC<{
 }) => {
   const isTenant = activeRole === 'مستأجر';
   const visibleUnits =
-    allowedUnitIds && allowedUnitIds.length > 0
+    allowedUnitIds !== undefined
       ? building.units.filter((u) => allowedUnitIds.includes(u.id))
       : building.units;
   const currentUnitId = visibleUnits.some((u) => u.id === selectedUnitId)

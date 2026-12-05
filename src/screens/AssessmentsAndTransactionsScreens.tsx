@@ -2282,15 +2282,13 @@ export const PaymentsScreen: React.FC<{
     activeRole === 'رئيس اتحاد الملاك' || activeRole === 'أمين الصندوق';
   const isResidentScoped = activeRole === 'مالك وحدة' || activeRole === 'مستأجر';
 
-  const visibleSubmissions =
-    isResidentScoped && allowedUnitIds && allowedUnitIds.length > 0
-      ? building.paymentSubmissions.filter((s) => allowedUnitIds.includes(s.unitId))
-      : building.paymentSubmissions;
+  const visibleSubmissions = isResidentScoped
+    ? building.paymentSubmissions.filter((s) => (allowedUnitIds ?? []).includes(s.unitId))
+    : building.paymentSubmissions;
 
-  const visibleReceipts =
-    isResidentScoped && allowedUnitIds && allowedUnitIds.length > 0
-      ? building.receipts.filter((r) => allowedUnitIds.includes(r.unitId))
-      : building.receipts;
+  const visibleReceipts = isResidentScoped
+    ? building.receipts.filter((r) => (allowedUnitIds ?? []).includes(r.unitId))
+    : building.receipts;
 
   const [previewReceipt, setPreviewReceipt] = useState<Receipt | null>(null);
   const [tab, setTab] = useState<'submissions' | 'receipts'>(

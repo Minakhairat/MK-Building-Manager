@@ -72,6 +72,14 @@ service cloud.firestore {
         && workspaceMemberDoc(buildingId).data.role == 'association_president';
     }
 
+    function isWorkspaceOwnerOrBoard(buildingId) {
+      return isActiveWorkspaceMember(buildingId)
+        && (workspaceMemberDoc(buildingId).data.role == 'association_president'
+            || workspaceMemberDoc(buildingId).data.role == 'treasurer'
+            || workspaceMemberDoc(buildingId).data.role == 'manager'
+            || workspaceMemberDoc(buildingId).data.role == 'owner');
+    }
+
     // --- VALIDATION BLUEPRINTS (PILLAR 2) ---
     function isValidHubUserProfile(data, uid) {
       return data.keys().hasAll(['uid', 'fullName', 'email', 'preferredLocale', 'createdAt', 'updatedAt'])
@@ -291,13 +299,13 @@ service cloud.firestore {
         );
       allow delete: if false;
 
-      // Master RBAC Members Subcollection
+      // Master RBAC Members Subcollection (PII-isolated: only board/finance can list all members; residents read own doc only)
       match /members/{memberUid} {
         allow get: if isValidId(buildingId) && isValidId(memberUid)
-          && (isActiveWorkspaceMember(buildingId) || isOwner(memberUid) || isPlatformAdmin());
-        allow list: if isValidId(buildingId) && (isActiveWorkspaceMember(buildingId) || isPlatformAdmin());
+          && (isWorkspaceBoardOrFinance(buildingId) || isOwner(memberUid) || isPlatformAdmin());
+        allow list: if isValidId(buildingId) && (isWorkspaceBoardOrFinance(buildingId) || isPlatformAdmin());
 
-        // Create: either initial creator bootstrapping themselves as president atomically, OR joining via valid active invite code
+        // Create: either initial creator bootstrapping themselves as president atomically, OR joining via valid single-use active invite code
         allow create: if isValidId(buildingId)
           && isValidId(memberUid)
           && isVerifiedUser()
@@ -313,7 +321,7 @@ service cloud.firestore {
               && existsAfter(/databases/$(database)/documents/workspaces/$(buildingId))
               && getAfter(/databases/$(database)/documents/workspaces/$(buildingId)).data.ownerUid == request.auth.uid
             ) ||
-            // Path B: Invitee redeeming an active invite code (cannot escalate beyond invite.role)
+            // Path B: Invitee redeeming an active invite code (cannot escalate beyond invite.role AND must burn invite to 'used' atomically)
             (
               memberUid == request.auth.uid
               && 'inviteCode' in incoming()
@@ -321,6 +329,8 @@ service cloud.firestore {
               && exists(/databases/$(database)/documents/workspaces/$(buildingId)/invites/$(incoming().inviteCode))
               && get(/databases/$(database)/documents/workspaces/$(buildingId)/invites/$(incoming().inviteCode)).data.status == 'active'
               && get(/databases/$(database)/documents/workspaces/$(buildingId)/invites/$(incoming().inviteCode)).data.role == incoming().role
+              && getAfter(/databases/$(database)/documents/workspaces/$(buildingId)/invites/$(incoming().inviteCode)).data.status == 'used'
+              && getAfter(/databases/$(database)/documents/workspaces/$(buildingId)/invites/$(incoming().inviteCode)).data.usedByUid == request.auth.uid
             ) ||
             // Path C: Existing president adding a member directly
             isWorkspacePresident(buildingId)
@@ -341,12 +351,13 @@ service cloud.firestore {
         allow delete: if false;
       }
 
-      // Financial & Operational Ledger Sections (A1/A2/A6 strict RBAC isolation)
+      // Financial & Operational Ledger Sections (A1/A2/A3/A6 strict per-role isolation)
       match /ledger/{sectionId} {
         allow get: if isValidId(buildingId) && isValidId(sectionId) && (
           isPlatformAdmin() ||
           isWorkspaceBoardOrFinance(buildingId) ||
-          (isActiveWorkspaceMember(buildingId) && sectionId != 'expenses' && sectionId != 'operations')
+          (isWorkspaceOwnerOrBoard(buildingId) && sectionId != 'expenses' && sectionId != 'operations') ||
+          (isActiveWorkspaceMember(buildingId) && (sectionId == 'units' || sectionId == 'people' || sectionId == 'charges' || sectionId == 'payments'))
         );
         allow list: if isValidId(buildingId) && (isWorkspaceBoardOrFinance(buildingId) || isPlatformAdmin());
         allow create: if isValidId(buildingId)
@@ -372,7 +383,7 @@ service cloud.firestore {
             isPlatformAdmin() ||
             isWorkspaceFinanceAdmin(buildingId) ||
             (isWorkspaceBoardOrFinance(buildingId) && (sectionId == 'operations' || sectionId == 'governance')) ||
-            (isActiveWorkspaceMember(buildingId) && sectionId == 'governance')
+            (isWorkspaceOwnerOrBoard(buildingId) && sectionId == 'governance')
           );
         allow delete: if false;
       }
@@ -438,10 +449,12 @@ service cloud.firestore {
         allow delete: if isValidId(buildingId) && isValidId(submissionId) && (isWorkspacePresident(buildingId) || isPlatformAdmin());
       }
 
-      // Maintenance Tickets (D6/D7 photos, assignee, closedAt)
+      // Maintenance Tickets (D6/D7 photos, assignee, closedAt; role-isolated reads)
       match /tickets/{ticketId} {
-        allow get: if isValidId(buildingId) && isValidId(ticketId) && (isActiveWorkspaceMember(buildingId) || isPlatformAdmin());
-        allow list: if isValidId(buildingId) && (isActiveWorkspaceMember(buildingId) || isPlatformAdmin());
+        allow get: if isValidId(buildingId) && isValidId(ticketId)
+          && (isWorkspaceBoardOrFinance(buildingId) || (isActiveWorkspaceMember(buildingId) && existing().reportedByUid == request.auth.uid) || isPlatformAdmin());
+        allow list: if isValidId(buildingId)
+          && (isWorkspaceBoardOrFinance(buildingId) || (isActiveWorkspaceMember(buildingId) && resource.data.reportedByUid == request.auth.uid) || isPlatformAdmin());
         allow create: if isValidId(buildingId)
           && isValidId(ticketId)
           && isActiveWorkspaceMember(buildingId)

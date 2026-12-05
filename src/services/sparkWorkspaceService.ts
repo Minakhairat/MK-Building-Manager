@@ -389,10 +389,13 @@ export async function subscribeSparkWorkspace(
     )
   );
 
-  // 3. Ledger sections — scoped by role (A2/A6: owner & tenant NEVER read expenses or operations)
+  // 3. Ledger sections — strictly scoped by role to match Firestore Security Rules
+  const isTenantRole = initialMember.role === 'tenant';
   const allowedLedgerSections: LedgerSectionId[] = isBoardOrFinance
     ? ['units', 'people', 'charges', 'payments', 'expenses', 'operations', 'governance']
-    : ['units', 'people', 'charges', 'payments', 'governance'];
+    : isTenantRole
+      ? ['units', 'people', 'charges', 'payments']
+      : ['units', 'people', 'charges', 'payments', 'governance'];
 
   for (const secId of allowedLedgerSections) {
     unsubs.push(
@@ -470,27 +473,29 @@ export async function subscribeSparkWorkspace(
     );
   }
 
-  // 4. Members subcollection
-  unsubs.push(
-    onSnapshot(
-      query(collection(sdk.db, 'workspaces', buildingId, 'members'), limit(200)),
-      (snap) => {
-        state.memberships = snap.docs.map((d): BuildingMembership => {
-          const m = d.data();
-          const roleLabel = mapBackendRoleToUiRole(String(m.role ?? 'owner'));
-          return {
-            id: d.id,
-            name: String(m.name ?? 'عضو'),
-            role: roleLabel as BuildingMembership['role'],
-            unitSummary: String(m.unitSummary ?? '—'),
-            status: m.status === 'active' ? 'نشط' : 'موقوف',
-          };
-        });
-        emit();
-      },
-      (err) => callbacks.onError(err.message)
-    )
-  );
+  // 4. Members subcollection (board & finance only — matches PII-isolated Security Rules)
+  if (isBoardOrFinance) {
+    unsubs.push(
+      onSnapshot(
+        query(collection(sdk.db, 'workspaces', buildingId, 'members'), limit(200)),
+        (snap) => {
+          state.memberships = snap.docs.map((d): BuildingMembership => {
+            const m = d.data();
+            const roleLabel = mapBackendRoleToUiRole(String(m.role ?? 'owner'));
+            return {
+              id: d.id,
+              name: String(m.name ?? 'عضو'),
+              role: roleLabel as BuildingMembership['role'],
+              unitSummary: String(m.unitSummary ?? '—'),
+              status: m.status === 'active' ? 'نشط' : 'موقوف',
+            };
+          });
+          emit();
+        },
+        (err) => callbacks.onError(err.message)
+      )
+    );
+  }
 
   // 5. Invitations (Board & Finance oversight access)
   if (isBoardOrFinance) {
@@ -570,10 +575,18 @@ export async function subscribeSparkWorkspace(
     )
   );
 
-  // 7. Maintenance Tickets
+  // 7. Maintenance Tickets (scoped by role to match Security Rules)
+  const ticketQuery = isBoardOrFinance
+    ? query(collection(sdk.db, 'workspaces', buildingId, 'tickets'), limit(200))
+    : query(
+        collection(sdk.db, 'workspaces', buildingId, 'tickets'),
+        where('reportedByUid', '==', uid),
+        limit(50)
+      );
+
   unsubs.push(
     onSnapshot(
-      query(collection(sdk.db, 'workspaces', buildingId, 'tickets'), limit(200)),
+      ticketQuery,
       (snap) => {
         state.tickets = snap.docs.map((d): MaintenanceTicket => {
           const t = d.data();
