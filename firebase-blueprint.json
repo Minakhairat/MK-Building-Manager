@@ -2,138 +2,172 @@
   "entities": {
     "HubUserProfile": {
       "title": "HubUserProfile",
-      "description": "Global non-financial platform user profile stored in the Central Hub. Never stores building financial ledgers or unit balances.",
+      "description": "Global platform user profile stored in Firestore.",
       "type": "object",
       "properties": {
         "uid": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Firebase Auth UID matching the document ID."
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "fullName": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 120,
-          "description": "User display name in Arabic or Latin."
-        },
-        "email": {
-          "type": "string",
-          "format": "email",
-          "maxLength": 254,
-          "description": "Verified email address."
-        },
-        "preferredLocale": {
-          "type": "string",
-          "enum": ["ar", "en"],
-          "maxLength": 5,
-          "description": "Preferred UI locale."
-        },
-        "createdAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when profile was created."
-        },
-        "updatedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp when profile was last updated."
-        }
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "preferredLocale": { "type": "string", "enum": ["ar", "en"], "maxLength": 5 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "fullName", "email", "preferredLocale", "createdAt", "updatedAt"]
     },
     "HubBuildingLink": {
       "title": "HubBuildingLink",
-      "description": "User-scoped routing link connecting a Hub account to an independent Sovereign Building Firebase project. Contains zero financial data.",
+      "description": "User-scoped link to a building workspace (Spark Free Live or Sovereign Blaze).",
       "type": "object",
       "properties": {
-        "buildingId": {
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Unique building identifier in Hub directory."
-        },
-        "buildingName": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 140,
-          "description": "Arabic/Latin display name of the building."
-        },
+        "buildingId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buildingName": { "type": "string", "minLength": 2, "maxLength": 140 },
         "roleHint": {
           "type": "string",
           "enum": ["association_president", "treasurer", "manager", "auditor", "owner", "tenant"],
-          "maxLength": 32,
-          "description": "Display-only role hint (authoritative RBAC lives strictly in the building's own Sovereign Firebase project)."
+          "maxLength": 32
         },
-        "status": {
-          "type": "string",
-          "enum": ["pending", "active", "revoked"],
-          "maxLength": 16,
-          "description": "Routing link status."
-        },
-        "linkedAt": {
-          "type": "string",
-          "format": "date-time",
-          "description": "Timestamp when building link was established."
-        }
+        "status": { "type": "string", "enum": ["pending", "active", "revoked"], "maxLength": 16 },
+        "mode": { "type": "string", "enum": ["spark-live", "sovereign-blaze"], "maxLength": 32 },
+        "linkedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["buildingId", "buildingName", "roleHint", "status", "linkedAt"]
+      "required": ["buildingId", "buildingName", "roleHint", "status", "mode", "linkedAt"]
     },
     "HubBuildingDirectory": {
       "title": "HubBuildingDirectory",
-      "description": "Public routing metadata for an independent Sovereign Building Firebase project. Never listed publicly and never stores financial records.",
+      "description": "Non-enumerable Sovereign Blaze routing metadata.",
       "type": "object",
       "properties": {
-        "buildingId": {
-          "type": "string",
-          "minLength": 3,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Building routing ID."
-        },
-        "buildingName": {
-          "type": "string",
-          "minLength": 2,
-          "maxLength": 140,
-          "description": "Building display name."
-        },
-        "city": {
-          "type": "string",
-          "maxLength": 80,
-          "description": "City name."
-        },
-        "district": {
-          "type": "string",
-          "maxLength": 80,
-          "description": "District name."
-        },
-        "ownerUid": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$",
-          "description": "Hub UID of the independent building owner."
-        },
-        "deploymentMode": {
-          "type": "string",
-          "enum": ["sovereign-blaze", "spark-sandbox"],
-          "maxLength": 32,
-          "description": "Deployment tier of the independent building Firebase project."
-        },
-        "status": {
-          "type": "string",
-          "enum": ["pending_pairing", "awaiting_owner_confirmation", "active", "suspended"],
-          "maxLength": 32,
-          "description": "Lifecycle status of the building routing entry."
-        }
+        "buildingId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buildingName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "deploymentMode": { "type": "string", "enum": ["sovereign-blaze", "spark-sandbox"], "maxLength": 32 },
+        "status": { "type": "string", "enum": ["pending_pairing", "awaiting_owner_confirmation", "active", "suspended"], "maxLength": 32 }
       },
       "required": ["buildingId", "buildingName", "ownerUid", "deploymentMode", "status"]
     },
+    "SparkWorkspace": {
+      "title": "SparkWorkspace",
+      "description": "Building profile and accounting configuration for Free Spark Live Mode.",
+      "type": "object",
+      "properties": {
+        "buildingId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "district": { "type": "string", "maxLength": 100 },
+        "city": { "type": "string", "maxLength": 100 },
+        "address": { "type": "string", "maxLength": 240 },
+        "associationName": { "type": "string", "maxLength": 160 },
+        "totalFloors": { "type": "number" },
+        "builtYear": { "type": "number" },
+        "currency": { "type": "string", "maxLength": 8 },
+        "defaultAllocationMethod": { "type": "string", "maxLength": 24 },
+        "receiptPrefix": { "type": "string", "maxLength": 16 },
+        "receiptSeqPad": { "type": "number" },
+        "autoApplyAdvanceCredits": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["buildingId", "ownerUid", "name", "city", "associationName", "totalFloors", "currency", "createdAt", "updatedAt"]
+    },
+    "SparkWorkspaceMember": {
+      "title": "SparkWorkspaceMember",
+      "description": "Master RBAC membership record for a Spark building workspace.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 254 },
+        "role": { "type": "string", "enum": ["association_president", "treasurer", "manager", "auditor", "owner", "tenant"], "maxLength": 32 },
+        "unitSummary": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "revoked"], "maxLength": 16 },
+        "inviteCode": { "type": "string", "maxLength": 64 },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "name", "role", "unitSummary", "status", "joinedAt", "updatedAt"]
+    },
+    "SparkLedgerSection": {
+      "title": "SparkLedgerSection",
+      "description": "Native-map accounting section document (units, people, charges, payments, expenses, operations, governance).",
+      "type": "object",
+      "properties": {
+        "sectionId": { "type": "string", "enum": ["units", "people", "charges", "payments", "expenses", "operations", "governance"], "maxLength": 24 },
+        "buildingId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "items": { "type": "array" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sectionId", "buildingId", "items", "updatedByUid", "updatedAt"]
+    },
+    "SparkWorkspaceInvite": {
+      "title": "SparkWorkspaceInvite",
+      "description": "Invitation code allowing residents or board members to join a Spark workspace.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buildingId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buildingName": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "role": { "type": "string", "enum": ["association_president", "treasurer", "manager", "auditor", "owner", "tenant"], "maxLength": 32 },
+        "unitCode": { "type": "string", "maxLength": 32 },
+        "note": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "enum": ["active", "revoked", "used"], "maxLength": 16 },
+        "expiresAt": { "type": "string", "maxLength": 40 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["code", "buildingId", "buildingName", "role", "status", "expiresAt", "createdByUid", "createdAt"]
+    },
+    "SparkPaymentSubmission": {
+      "title": "SparkPaymentSubmission",
+      "description": "Resident payment proof submission awaiting treasurer verification.",
+      "type": "object",
+      "properties": {
+        "submissionId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "submittedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "unitId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "period": { "type": "string", "maxLength": 16 },
+        "amountEgp": { "type": "number" },
+        "amountMinor": { "type": "number" },
+        "method": { "type": "string", "maxLength": 40 },
+        "referenceNumber": { "type": "string", "maxLength": 80 },
+        "submittedAt": { "type": "string", "maxLength": 40 },
+        "status": { "type": "string", "enum": ["قيد المراجعة", "معتمد", "مرفوض"], "maxLength": 24 },
+        "accountId": { "type": "string", "enum": ["cash", "bank", "reserve"], "maxLength": 16 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "proofPreviewDataUrl": { "type": "string", "maxLength": 350000 },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["submissionId", "submittedByUid", "unitId", "ownerId", "amountEgp", "amountMinor", "method", "referenceNumber", "submittedAt", "status", "accountId", "createdAt"]
+    },
+    "SparkMaintenanceTicket": {
+      "title": "SparkMaintenanceTicket",
+      "description": "Resident or management maintenance request.",
+      "type": "object",
+      "properties": {
+        "ticketId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ticketCode": { "type": "string", "maxLength": 32 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "area": { "type": "string", "maxLength": 100 },
+        "priority": { "type": "string", "maxLength": 24 },
+        "status": { "type": "string", "maxLength": 24 },
+        "reportedBy": { "type": "string", "maxLength": 120 },
+        "reportedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reportedAt": { "type": "string", "maxLength": 40 },
+        "estimatedCostEgp": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ticketId", "ticketCode", "title", "area", "priority", "status", "reportedBy", "reportedByUid", "reportedAt", "estimatedCostEgp", "createdAt"]
+    },
     "HubPairingSession": {
       "title": "HubPairingSession",
-      "description": "Server-only ephemeral 4-factor auto-pairing session. Zero client read/write access.",
+      "description": "Server-only ephemeral 4-factor auto-pairing session.",
       "type": "object",
       "properties": {
         "sessionId": { "type": "string", "maxLength": 128 },
@@ -145,7 +179,7 @@
     },
     "HubPairedTenantProject": {
       "title": "HubPairedTenantProject",
-      "description": "Server-only uniqueness lock preventing duplicate pairing of the same Sovereign Firebase projectId.",
+      "description": "Server-only project deduplication lock.",
       "type": "object",
       "properties": {
         "tenantProjectId": { "type": "string", "maxLength": 128 },
@@ -155,7 +189,7 @@
     },
     "HubAuditLog": {
       "title": "HubAuditLog",
-      "description": "Server-only Hub pairing & security audit trail.",
+      "description": "Server-only Hub security audit trail.",
       "type": "object",
       "properties": {
         "eventType": { "type": "string", "maxLength": 64 },
@@ -167,27 +201,51 @@
   "firestore": {
     "/users/{uid}": {
       "schema": { "$ref": "#/entities/HubUserProfile" },
-      "description": "Strict self-only Global Identity profile for each verified Hub user."
+      "description": "Strict self-only Global Identity profile."
     },
     "/users/{uid}/buildingLinks/{buildingId}": {
       "schema": { "$ref": "#/entities/HubBuildingLink" },
-      "description": "User's personal list of linked independent building projects."
+      "description": "User's personal list of linked buildings (Free Spark Live or Sovereign Blaze)."
     },
     "/buildings/{buildingId}": {
       "schema": { "$ref": "#/entities/HubBuildingDirectory" },
-      "description": "Non-enumerable building routing metadata readable only by users holding a verified buildingLink."
+      "description": "Non-enumerable Sovereign Blaze building routing metadata."
+    },
+    "/workspaces/{buildingId}": {
+      "schema": { "$ref": "#/entities/SparkWorkspace" },
+      "description": "Live Free Spark building workspace metadata & settings."
+    },
+    "/workspaces/{buildingId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/SparkWorkspaceMember" },
+      "description": "Master RBAC membership source of truth for each Spark workspace."
+    },
+    "/workspaces/{buildingId}/ledger/{sectionId}": {
+      "schema": { "$ref": "#/entities/SparkLedgerSection" },
+      "description": "Typed native-map financial and operational sections for each Spark workspace."
+    },
+    "/workspaces/{buildingId}/invites/{inviteCode}": {
+      "schema": { "$ref": "#/entities/SparkWorkspaceInvite" },
+      "description": "Invite codes for joining a Spark workspace."
+    },
+    "/workspaces/{buildingId}/submissions/{submissionId}": {
+      "schema": { "$ref": "#/entities/SparkPaymentSubmission" },
+      "description": "Resident payment proof submissions."
+    },
+    "/workspaces/{buildingId}/tickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SparkMaintenanceTicket" },
+      "description": "Maintenance tickets."
     },
     "/pairingSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/HubPairingSession" },
-      "description": "Server-only 4-factor pairing session state."
+      "description": "Server-only 4-factor pairing sessions."
     },
     "/pairedTenantProjects/{projectId}": {
       "schema": { "$ref": "#/entities/HubPairedTenantProject" },
-      "description": "Server-only project deduplication lock."
+      "description": "Server-only project deduplication locks."
     },
     "/hubAuditLogs/{logId}": {
       "schema": { "$ref": "#/entities/HubAuditLog" },
-      "description": "Server-only immutable audit log."
+      "description": "Server-only immutable audit logs."
     }
   }
 }

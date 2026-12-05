@@ -87,6 +87,17 @@ import {
   liveSubmitPaymentProof,
   subscribeLiveTenantBuilding,
 } from './services/tenantLiveRepository';
+import {
+  persistSparkBuildingChanges,
+  sparkCreateInvite,
+  sparkCreateTicket,
+  sparkSubmitPaymentProof,
+  sparkUpdateMember,
+  sparkUpdateSubmissionStatus,
+  sparkUpdateTicketStatus,
+  subscribeSparkWorkspace,
+  type LedgerSectionId,
+} from './services/sparkWorkspaceService';
 
 export interface ActionOutcome {
   ok: boolean;
@@ -110,15 +121,17 @@ export const App: React.FC = () => {
   const [pendingJoinCode, setPendingJoinCode] = useState<string>('');
   const [pendingJoinBuildingId, setPendingJoinBuildingId] = useState<string>('');
 
-  // Live Sovereign Mode state (strictly RAM-only for tenant financial records)
+  // Live Mode state (supports Free Spark Live Workspaces AND Sovereign Blaze Independent Projects)
   const [hubConfigured, setHubConfigured] = useState<boolean>(false);
   const [hubUser, setHubUser] = useState<HubUserProfile | null>(null);
   const [hubBuildings, setHubBuildings] = useState<HubBuildingLink[]>([]);
   const [isLiveMode, setIsLiveMode] = useState<boolean>(false);
+  const [liveModeKind, setLiveModeKind] = useState<'none' | 'spark-live' | 'sovereign-blaze'>('none');
   const [liveBuilding, setLiveBuilding] = useState<BuildingData | null>(null);
   const [liveConnecting, setLiveConnecting] = useState<boolean>(false);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [revocationNotice, setRevocationNotice] = useState<string | null>(null);
+  const sparkUnsubRef = React.useRef<(() => void) | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -138,13 +151,18 @@ export const App: React.FC = () => {
       } else {
         setHubBuildings([]);
         setIsLiveMode(false);
+        setLiveModeKind('none');
         setLiveBuilding(null);
+        sparkUnsubRef.current?.();
+        sparkUnsubRef.current = null;
         void disconnectAllSovereignTenants();
       }
     });
     return () => {
       active = false;
       unsubAuth();
+      sparkUnsubRef.current?.();
+      sparkUnsubRef.current = null;
     };
   }, []);
 
@@ -185,7 +203,52 @@ export const App: React.FC = () => {
   const handleOpenLiveBuilding = async (link: HubBuildingLink) => {
     setLiveError(null);
     setLiveConnecting(true);
+    sparkUnsubRef.current?.();
+    sparkUnsubRef.current = null;
+
     try {
+      // Path A: Free Spark Live Workspace (zero Cloud Functions / zero billing card)
+      if (link.mode === 'spark-live') {
+        if (!hubUser) {
+          setLiveError('يجب تسجيل الدخول بحساب جوجل أولًا.');
+          return;
+        }
+        let routedOnce = false;
+        const unsub = await subscribeSparkWorkspace(link.buildingId, hubUser.uid, {
+          onBuildingUpdate: (bldgData, mappedRole) => {
+            setLiveBuilding(bldgData);
+            setActiveRole(mappedRole);
+            if (bldgData.units[0] && !bldgData.units.some((u) => u.id === selectedUnitId)) {
+              setSelectedUnitId(bldgData.units[0].id);
+            }
+            if (bldgData.people[0] && !bldgData.people.some((p) => p.id === selectedOwnerId)) {
+              setSelectedOwnerId(bldgData.people[0].id);
+            }
+            if (!routedOnce) {
+              routedOnce = true;
+              setIsLiveMode(true);
+              setLiveModeKind('spark-live');
+              setActiveScreen(
+                mappedRole === 'مالك وحدة' || mappedRole === 'مستأجر'
+                  ? 'resident-home'
+                  : 'dashboard'
+              );
+            }
+          },
+          onRevoked: (reason) => {
+            setIsLiveMode(false);
+            setLiveModeKind('none');
+            setLiveBuilding(null);
+            setActiveScreen('login');
+            setRevocationNotice(reason);
+          },
+          onError: (msg) => setLiveError(msg),
+        });
+        sparkUnsubRef.current = unsub;
+        return;
+      }
+
+      // Path B: Independent Sovereign Blaze Project per building
       const details = await getHubBuildingDetails(link.buildingId);
       if (!details?.publicConfig) {
         setLiveError('إعدادات ربط العمارة غير مكتملة بعد.');
@@ -198,6 +261,7 @@ export const App: React.FC = () => {
         hubPlatformIdToken: platformToken,
         onRevoked: () => {
           setIsLiveMode(false);
+          setLiveModeKind('none');
           setLiveBuilding(null);
           setActiveScreen('login');
           setRevocationNotice(
@@ -219,6 +283,7 @@ export const App: React.FC = () => {
           if (!routedOnce) {
             routedOnce = true;
             setIsLiveMode(true);
+            setLiveModeKind('sovereign-blaze');
             setActiveScreen(
               mappedRole === 'مالك وحدة' || mappedRole === 'مستأجر'
                 ? 'resident-home'
@@ -235,9 +300,12 @@ export const App: React.FC = () => {
   };
 
   const handleSignOutLive = async () => {
+    sparkUnsubRef.current?.();
+    sparkUnsubRef.current = null;
     await disconnectAllSovereignTenants();
     await signOutHub();
     setIsLiveMode(false);
+    setLiveModeKind('none');
     setLiveBuilding(null);
     setActiveScreen('login');
   };
@@ -247,13 +315,39 @@ export const App: React.FC = () => {
     buildings.find((b) => b.id === activeBuildingId) ||
     buildings[0];
 
-  const updateActiveBuilding = (updater: (b: BuildingData) => BuildingData) => {
+  const isSovereignLive = isLiveMode && liveModeKind === 'sovereign-blaze' && Boolean(liveBuilding);
+  const isSparkLive = isLiveMode && liveModeKind === 'spark-live' && Boolean(liveBuilding);
+
+  const updateActiveBuilding = (
+    updater: (b: BuildingData) => BuildingData,
+    sparkSections?: LedgerSectionId[],
+    includeRootSettings = false
+  ) => {
+    if (isSparkLive && liveBuilding) {
+      const next = updater(liveBuilding);
+      setLiveBuilding(next);
+      if (sparkSections && (sparkSections.length > 0 || includeRootSettings)) {
+        void persistSparkBuildingChanges(next, sparkSections, includeRootSettings);
+      }
+      return;
+    }
     setBuildings((prev) =>
       prev.map((b) => (b.id === activeBuilding.id ? updater(b) : b))
     );
   };
 
-  const replaceActiveBuilding = (nextBuilding: BuildingData) => {
+  const replaceActiveBuilding = (
+    nextBuilding: BuildingData,
+    sparkSections?: LedgerSectionId[],
+    includeRootSettings = false
+  ) => {
+    if (isSparkLive) {
+      setLiveBuilding(nextBuilding);
+      if (sparkSections && (sparkSections.length > 0 || includeRootSettings)) {
+        void persistSparkBuildingChanges(nextBuilding, sparkSections, includeRootSettings);
+      }
+      return;
+    }
     setBuildings((prev) =>
       prev.map((b) => (b.id === nextBuilding.id ? nextBuilding : b))
     );
@@ -396,29 +490,35 @@ export const App: React.FC = () => {
   const handleAddUnit = (unit: Omit<Unit, 'id'>): ActionOutcome => {
     const res = addUnitToBuilding(activeBuilding, unit);
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building);
+    replaceActiveBuilding(res.building, ['units']);
     return { ok: true };
   };
 
   const handleUpdateUnit = (unit: Unit): ActionOutcome => {
     const res = updateUnitInBuilding(activeBuilding, unit);
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building);
+    replaceActiveBuilding(res.building, ['units']);
     return { ok: true };
   };
 
   const handleAddPerson = (person: Omit<Person, 'id'>) => {
-    updateActiveBuilding((b) => ({
-      ...b,
-      people: [...b.people, { ...person, id: `p-${Date.now()}` }],
-    }));
+    updateActiveBuilding(
+      (b) => ({
+        ...b,
+        people: [...b.people, { ...person, id: `p-${Date.now()}` }],
+      }),
+      ['people']
+    );
   };
 
   const handleUpdatePerson = (person: Person) => {
-    updateActiveBuilding((b) => ({
-      ...b,
-      people: b.people.map((p) => (p.id === person.id ? person : p)),
-    }));
+    updateActiveBuilding(
+      (b) => ({
+        ...b,
+        people: b.people.map((p) => (p.id === person.id ? person : p)),
+      }),
+      ['people']
+    );
   };
 
   const handleCreateAssessmentRun = (payload: {
@@ -432,7 +532,7 @@ export const App: React.FC = () => {
     createdAt?: string;
     dueDate?: string;
   }): ActionOutcome => {
-    if (isLiveMode && liveBuilding) {
+    if (isSovereignLive && liveBuilding) {
       const targetMinor = Math.round(Number(payload.totalAmountInput) * 100);
       if (!Number.isFinite(targetMinor) || targetMinor <= 0) {
         return { ok: false, error: 'أدخل مبلغًا صحيحًا أكبر من الصفر.' };
@@ -466,7 +566,7 @@ export const App: React.FC = () => {
       actorRole: activeRole,
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building);
+    replaceActiveBuilding(res.building, ['charges', 'payments', 'expenses']);
     return { ok: true };
   };
 
@@ -483,7 +583,7 @@ export const App: React.FC = () => {
       actorRole: activeRole,
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building);
+    replaceActiveBuilding(res.building, ['charges']);
     return { ok: true };
   };
 
@@ -501,7 +601,7 @@ export const App: React.FC = () => {
       reason: string;
     };
   }): ActionOutcome => {
-    if (isLiveMode && liveBuilding && payload.type === 'مصروف') {
+    if (isSovereignLive && liveBuilding && payload.type === 'مصروف') {
       const amountMinor = Math.round(Number(payload.amountInput) * 100);
       if (!Number.isFinite(amountMinor) || amountMinor <= 0) {
         return { ok: false, error: 'أدخل مبلغ مصروف صحيحًا أكبر من الصفر.' };
@@ -523,7 +623,7 @@ export const App: React.FC = () => {
       actorRole: activeRole,
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building);
+    replaceActiveBuilding(res.building, ['expenses']);
     return { ok: true };
   };
 
@@ -539,12 +639,12 @@ export const App: React.FC = () => {
       actorRole: activeRole,
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building);
+    replaceActiveBuilding(res.building, ['expenses']);
     return { ok: true };
   };
 
   const handleApproveSubmissionDemo = (submissionId: string): ActionOutcome => {
-    if (isLiveMode && liveBuilding) {
+    if (isSovereignLive && liveBuilding) {
       void callLiveTenantFunction(liveBuilding.id, 'approvePaymentSubmission', {
         submissionId,
         idempotencyKey: createIdempotencyKey('pay_app'),
@@ -555,14 +655,21 @@ export const App: React.FC = () => {
     const res = approvePaymentSubmission(activeBuilding, {
       submissionId,
       issuedAt: getTodayIsoDate(),
-      issuedBy: `${activeRole} (تجريبي)`,
+      issuedBy: isSparkLive ? `${hubUser?.displayName ?? activeRole}` : `${activeRole} (تجريبي)`,
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building);
+    replaceActiveBuilding(res.building, ['payments', 'expenses'], true);
+    if (isSparkLive && liveBuilding) {
+      void sparkUpdateSubmissionStatus(liveBuilding.id, submissionId, 'معتمد');
+    }
     return { ok: true };
   };
 
   const handleRejectSubmissionDemo = (submissionId: string, reason: string) => {
+    if (isSparkLive && liveBuilding) {
+      void sparkUpdateSubmissionStatus(liveBuilding.id, submissionId, 'مرفوض', reason);
+      return;
+    }
     updateActiveBuilding((b) => ({
       ...b,
       paymentSubmissions: b.paymentSubmissions.map((s) =>
@@ -584,7 +691,7 @@ export const App: React.FC = () => {
     proofFile?: File | null;
   }) => {
     const today = getTodayIsoDate();
-    if (isLiveMode && liveBuilding) {
+    if (isSovereignLive && liveBuilding) {
       void liveSubmitPaymentProof({
         buildingId: liveBuilding.id,
         unitId: payload.unitId,
@@ -592,6 +699,20 @@ export const App: React.FC = () => {
         targetAccountId: payload.accountId === 'cash' ? 'cash' : 'bank',
         transferReference: payload.referenceNumber,
         transferDate: today,
+        notes: payload.notes,
+        proofFile: payload.proofFile,
+      });
+      return;
+    }
+    if (isSparkLive && liveBuilding) {
+      void sparkSubmitPaymentProof({
+        buildingId: liveBuilding.id,
+        unitId: payload.unitId,
+        ownerId: payload.ownerId,
+        amountEgp: payload.amountEgp,
+        method: payload.method,
+        referenceNumber: payload.referenceNumber,
+        accountId: payload.accountId,
         notes: payload.notes,
         proofFile: payload.proofFile,
       });
@@ -620,7 +741,7 @@ export const App: React.FC = () => {
   };
 
   const handleApprovePendingExpense = (entryId: string): ActionOutcome => {
-    if (isLiveMode && liveBuilding) {
+    if (isSovereignLive && liveBuilding) {
       void callLiveTenantFunction(liveBuilding.id, 'approvePendingExpense', {
         expenseId: entryId,
         idempotencyKey: createIdempotencyKey('exp_app'),
@@ -633,7 +754,7 @@ export const App: React.FC = () => {
       approvedDate: getTodayIsoDate(),
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building);
+    replaceActiveBuilding(res.building, ['expenses']);
     return { ok: true };
   };
 
@@ -648,7 +769,7 @@ export const App: React.FC = () => {
       rejectedDate: getTodayIsoDate(),
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building);
+    replaceActiveBuilding(res.building, ['expenses']);
     return { ok: true };
   };
 
@@ -659,7 +780,7 @@ export const App: React.FC = () => {
     plannedAmountInput: number | string;
     notes?: string;
   }): ActionOutcome => {
-    if (isLiveMode && liveBuilding) {
+    if (isSovereignLive && liveBuilding) {
       const plannedMinor = Math.round(Number(payload.plannedAmountInput) * 100);
       if (!Number.isFinite(plannedMinor) || plannedMinor < 0) {
         return { ok: false, error: 'أدخل مبلغ ميزانية صحيحًا.' };
@@ -676,7 +797,7 @@ export const App: React.FC = () => {
       actorRole: activeRole,
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building);
+    replaceActiveBuilding(res.building, ['expenses']);
     return { ok: true };
   };
 
@@ -686,7 +807,7 @@ export const App: React.FC = () => {
       actorRole: activeRole,
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building);
+    replaceActiveBuilding(res.building, ['expenses']);
     return { ok: true };
   };
 
@@ -695,7 +816,7 @@ export const App: React.FC = () => {
     reason: string;
     date?: string;
   }): ActionOutcome => {
-    if (isLiveMode && liveBuilding) {
+    if (isSovereignLive && liveBuilding) {
       void callLiveTenantFunction(liveBuilding.id, 'reversePayment', {
         paymentId: payload.receiptId,
         reason: payload.reason,
@@ -709,7 +830,7 @@ export const App: React.FC = () => {
       actorRole: activeRole,
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building);
+    replaceActiveBuilding(res.building, ['payments', 'expenses']);
     return { ok: true };
   };
 
@@ -722,20 +843,22 @@ export const App: React.FC = () => {
       actorRole: activeRole,
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building);
+    replaceActiveBuilding(res.building, ['expenses'], true);
     return { ok: true };
   };
 
   const handleChangeAutoApplyAdvanceCredits = (enabled: boolean) => {
     replaceActiveBuilding(
-      updateAutoApplyAdvanceCredits(activeBuilding, enabled, activeRole)
+      updateAutoApplyAdvanceCredits(activeBuilding, enabled, activeRole),
+      ['expenses'],
+      true
     );
   };
 
   const handleAddTicket = (
     ticket: Omit<MaintenanceTicket, 'id' | 'ticketCode'>
   ) => {
-    if (isLiveMode && liveBuilding) {
+    if (isSovereignLive && liveBuilding) {
       void liveCreateMaintenanceTicket({
         buildingId: liveBuilding.id,
         title: ticket.title,
@@ -743,6 +866,18 @@ export const App: React.FC = () => {
         priority: ticket.priority,
         estimatedCostEgp: ticket.estimatedCostEgp,
         reportedBy: hubUser?.displayName ?? ticket.reportedBy,
+      });
+      return;
+    }
+    if (isSparkLive && liveBuilding) {
+      void sparkCreateTicket({
+        buildingId: liveBuilding.id,
+        ticketCode: `MNT-${250 + liveBuilding.tickets.length}`,
+        title: ticket.title,
+        area: ticket.area,
+        priority: ticket.priority,
+        reportedBy: hubUser?.displayName ?? ticket.reportedBy,
+        estimatedCostEgp: ticket.estimatedCostEgp,
       });
       return;
     }
@@ -768,6 +903,13 @@ export const App: React.FC = () => {
       'قيد التنفيذ': 'مغلقة',
       مغلقة: 'مفتوحة',
     };
+    if (isSparkLive && liveBuilding) {
+      const current = liveBuilding.tickets.find((t) => t.id === ticketId);
+      if (current) {
+        void sparkUpdateTicketStatus(liveBuilding.id, ticketId, nextMap[current.status]);
+      }
+      return;
+    }
     updateActiveBuilding((b) => ({
       ...b,
       tickets: b.tickets.map((t) =>
@@ -777,48 +919,54 @@ export const App: React.FC = () => {
   };
 
   const handleAdjustInventory = (itemId: string, delta: number) => {
-    updateActiveBuilding((b) => ({
-      ...b,
-      inventory: b.inventory.map((inv) =>
-        inv.id === itemId
-          ? { ...inv, quantity: Math.max(0, inv.quantity + delta) }
-          : inv
-      ),
-    }));
+    updateActiveBuilding(
+      (b) => ({
+        ...b,
+        inventory: b.inventory.map((inv) =>
+          inv.id === itemId
+            ? { ...inv, quantity: Math.max(0, inv.quantity + delta) }
+            : inv
+        ),
+      }),
+      ['operations']
+    );
   };
 
   const handleCastVote = (
     meetingId: string,
     vote: 'yes' | 'no' | 'abstain'
   ) => {
-    updateActiveBuilding((b) => ({
-      ...b,
-      meetings: b.meetings.map((m) => {
-        if (m.id !== meetingId || m.userVote === vote) return m;
-        let yes = m.votesYes;
-        let no = m.votesNo;
-        let abstain = m.votesAbstain;
-        if (m.userVote === 'yes') yes -= 1;
-        if (m.userVote === 'no') no -= 1;
-        if (m.userVote === 'abstain') abstain -= 1;
-        if (vote === 'yes') yes += 1;
-        if (vote === 'no') no += 1;
-        if (vote === 'abstain') abstain += 1;
-        return {
-          ...m,
-          votesYes: yes,
-          votesNo: no,
-          votesAbstain: abstain,
-          userVote: vote,
-        };
+    updateActiveBuilding(
+      (b) => ({
+        ...b,
+        meetings: b.meetings.map((m) => {
+          if (m.id !== meetingId || m.userVote === vote) return m;
+          let yes = m.votesYes;
+          let no = m.votesNo;
+          let abstain = m.votesAbstain;
+          if (m.userVote === 'yes') yes -= 1;
+          if (m.userVote === 'no') no -= 1;
+          if (m.userVote === 'abstain') abstain -= 1;
+          if (vote === 'yes') yes += 1;
+          if (vote === 'no') no += 1;
+          if (vote === 'abstain') abstain += 1;
+          return {
+            ...m,
+            votesYes: yes,
+            votesNo: no,
+            votesAbstain: abstain,
+            userVote: vote,
+          };
+        }),
       }),
-    }));
+      ['governance']
+    );
   };
 
   const handleAddInvitation = (
     inv: Omit<Invitation, 'id' | 'code' | 'status'>
   ) => {
-    if (isLiveMode && liveBuilding) {
+    if (isSovereignLive && liveBuilding) {
       const roleMap: Record<string, string> = {
         'رئيس اتحاد الملاك': 'association_president',
         'أمين الصندوق / المحاسب': 'treasurer',
@@ -839,6 +987,17 @@ export const App: React.FC = () => {
       });
       return;
     }
+    if (isSparkLive && liveBuilding) {
+      void sparkCreateInvite({
+        buildingId: liveBuilding.id,
+        buildingName: liveBuilding.name,
+        role: inv.role,
+        unitCode: inv.unitCode,
+        expiresAt: inv.expiresAt,
+        note: inv.inviteeName || '',
+      });
+      return;
+    }
     const code = `MK-DEMO-${getTodayIsoDate().slice(0, 4)}-${Math.floor(1000 + Math.random() * 9000)}`;
     updateActiveBuilding((b) => ({
       ...b,
@@ -850,22 +1009,35 @@ export const App: React.FC = () => {
   };
 
   const handleChangeDefaultMethod = (method: AllocationMethod) => {
-    updateActiveBuilding((b) => ({ ...b, defaultAllocationMethod: method }));
+    updateActiveBuilding((b) => ({ ...b, defaultAllocationMethod: method }), [], true);
   };
 
   const handleChangeBankOverdraftPolicy = (policy: BankOverdraftPolicy) => {
     replaceActiveBuilding(
-      updateBankOverdraftPolicy(activeBuilding, policy, activeRole)
+      updateBankOverdraftPolicy(activeBuilding, policy, activeRole),
+      ['expenses'],
+      true
     );
   };
 
   const handleToggleMemberStatus = (memberId: string) => {
-    if (isLiveMode && liveBuilding) {
+    if (isSovereignLive && liveBuilding) {
       const target = liveBuilding.memberships.find((m) => m.id === memberId);
       if (target && target.status === 'نشط') {
         void callLiveTenantFunction(liveBuilding.id, 'revokeMemberAccess', {
           targetUid: memberId,
           reason: 'تم إيقاف العضوية بواسطة إدارة الاتحاد',
+        });
+      }
+      return;
+    }
+    if (isSparkLive && liveBuilding) {
+      const target = liveBuilding.memberships.find((m) => m.id === memberId);
+      if (target) {
+        void sparkUpdateMember({
+          buildingId: liveBuilding.id,
+          memberUid: memberId,
+          status: target.status === 'نشط' ? 'revoked' : 'active',
         });
       }
       return;
@@ -884,6 +1056,14 @@ export const App: React.FC = () => {
     memberId: string,
     role: BuildingMembership['role']
   ) => {
+    if (isSparkLive && liveBuilding) {
+      void sparkUpdateMember({
+        buildingId: liveBuilding.id,
+        memberUid: memberId,
+        role,
+      });
+      return;
+    }
     updateActiveBuilding((b) => ({
       ...b,
       memberships: b.memberships.map((mem) =>
@@ -949,7 +1129,12 @@ export const App: React.FC = () => {
         <BuildingOnboardingWizardScreen
           liveHubUser={hubUser}
           onCreateBuildingLocal={handleAddBuildingDemo}
-          onLiveBuildingConfirmed={() => void refreshHubBuildings()}
+          onLiveBuildingConfirmed={(createdLink) => {
+            void refreshHubBuildings();
+            if (createdLink) {
+              void handleOpenLiveBuilding(createdLink);
+            }
+          }}
           onNavigate={setActiveScreen}
         />
       )}
@@ -960,12 +1145,16 @@ export const App: React.FC = () => {
           liveHubUser={hubUser}
           initialBuildingId={pendingJoinBuildingId}
           initialInviteCode={pendingJoinCode}
-          onJoinSuccess={({ buildingId, role, unitCode, isLive }) => {
+          onJoinSuccess={({ buildingId, role, unitCode, isLive, sparkLink }) => {
             if (isLive) {
               setPendingJoinCode('');
               setPendingJoinBuildingId('');
               void refreshHubBuildings();
-              setActiveScreen('login');
+              if (sparkLink) {
+                void handleOpenLiveBuilding(sparkLink);
+              } else {
+                setActiveScreen('login');
+              }
               return;
             }
             handleSwitchBuilding(buildingId);
@@ -1006,7 +1195,7 @@ export const App: React.FC = () => {
         <BuildingInfoScreen
           building={activeBuilding}
           onUpdateBuildingInfo={(patch) =>
-            updateActiveBuilding((b) => ({ ...b, ...patch }))
+            updateActiveBuilding((b) => ({ ...b, ...patch }), [], true)
           }
         />
       )}

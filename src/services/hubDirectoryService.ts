@@ -15,6 +15,7 @@ export interface HubBuildingLink {
   buildingName: string;
   roleHint: string;
   status: 'pending' | 'active' | 'revoked';
+  mode?: 'spark-live' | 'sovereign-blaze';
   linkedAt: string;
 }
 

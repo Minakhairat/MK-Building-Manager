@@ -21,6 +21,11 @@ import {
   resolveBuildingForJoinLive,
 } from '../services/hubDirectoryService';
 import { liveRedeemInviteOnTenant, mapBackendRoleToUiRole } from '../services/tenantLiveRepository';
+import {
+  createSparkBuildingWorkspace,
+  sparkRedeemInvite,
+} from '../services/sparkWorkspaceService';
+import type { HubBuildingLink } from '../services/hubDirectoryService';
 
 /**
  * MK Building Manager — Arabic Sovereign Building Onboarding Wizard & Resident Join Screen
@@ -41,7 +46,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
     associationName: string;
     totalFloors: number;
   }) => void;
-  onLiveBuildingConfirmed?: () => void;
+  onLiveBuildingConfirmed?: (createdLink?: HubBuildingLink) => void;
   onNavigate: (screen: ScreenId) => void;
 }> = ({ liveHubUser, onCreateBuildingLocal, onLiveBuildingConfirmed, onNavigate }) => {
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1);
@@ -50,7 +55,9 @@ export const BuildingOnboardingWizardScreen: React.FC<{
   const [district, setDistrict] = useState('');
   const [address, setAddress] = useState('');
   const [totalFloors, setTotalFloors] = useState(8);
-  const [mode, setMode] = useState<'sovereign-blaze' | 'spark-sandbox'>('sovereign-blaze');
+  const [mode, setMode] = useState<'spark-live' | 'sovereign-blaze' | 'spark-sandbox'>(
+    liveHubUser ? 'spark-live' : 'sovereign-blaze'
+  );
 
   // 3 independent owner sovereignty acknowledgments
   const [ackOwnerDb, setAckOwnerDb] = useState(false);
@@ -91,8 +98,46 @@ export const BuildingOnboardingWizardScreen: React.FC<{
   const canProceedStep1 = name.trim().length >= 2 && city.trim().length >= 2;
   const canProceedStep2 = ackOwnerDb && ackZeroPlatformAccess && ackIndependentBilling;
 
+  const handleInstantSparkCreate = async () => {
+    setWizardError(null);
+    if (!liveHubUser) {
+      onCreateBuildingLocal({
+        name: name.trim(),
+        city: city.trim(),
+        district: district.trim() || 'الحي السكني',
+        address: address.trim() || `${city.trim()} — ${district.trim() || 'العمارة'}`,
+        associationName: `اتحاد ملاك ${name.trim()}`,
+        totalFloors: Math.max(1, Number(totalFloors) || 6),
+      });
+      setStep(4);
+      return;
+    }
+    setWizardBusy(true);
+    try {
+      const created = await createSparkBuildingWorkspace({
+        user: liveHubUser,
+        name: name.trim(),
+        city: city.trim(),
+        district: district.trim() || 'الحي السكني',
+        address: address.trim() || `${city.trim()} — ${district.trim() || 'العمارة'}`,
+        associationName: `اتحاد ملاك ${name.trim()}`,
+        totalFloors: Math.max(1, Number(totalFloors) || 6),
+      });
+      onLiveBuildingConfirmed?.(created.link);
+      setStep(4);
+    } catch (err) {
+      setWizardError(err instanceof Error ? err.message : 'تعذر إنشاء العمارة في قاعدة البيانات.');
+    } finally {
+      setWizardBusy(false);
+    }
+  };
+
   const handleProceedToStep3 = async () => {
     setWizardError(null);
+    if (mode === 'spark-live') {
+      await handleInstantSparkCreate();
+      return;
+    }
     if (!liveHubUser) {
       setStep(3);
       return;
@@ -256,8 +301,24 @@ export const BuildingOnboardingWizardScreen: React.FC<{
           </div>
 
           <div className="space-y-2 pt-2">
-            <div className="text-xs font-semibold text-slate-700">اختر وضع التشغيل لقاعدة بيانات العمارة:</div>
+            <div className="text-xs font-semibold text-slate-700">اختر وضع تشغيل العمارة:</div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => setMode('spark-live')}
+                className={`p-4 rounded-xl border text-right transition-colors ${
+                  mode === 'spark-live'
+                    ? 'border-teal-600 bg-teal-50/70'
+                    : 'border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                <div className="font-display text-sm font-bold text-slate-900">
+                  التشغيل الفوري المجاني (موصى به — بدون بطاقة بنكية)
+                </div>
+                <p className="text-xs text-slate-600 mt-1">
+                  تُنشأ عمارتك فورًا بضغطة واحدة بجميع مميزات المحاسبة والإيصالات والدعوات وحفظ البيانات حقيقيًا ومجانًا بالكامل.
+                </p>
+              </button>
               <button
                 type="button"
                 onClick={() => setMode('sovereign-blaze')}
@@ -268,41 +329,43 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                 }`}
               >
                 <div className="font-display text-sm font-bold text-slate-900">
-                  التشغيل الكامل المستقل (Sovereign Blaze)
+                  قاعدة بيانات مستقلة على حساب المالك (خطة متقدمة)
                 </div>
                 <p className="text-xs text-slate-600 mt-1">
-                  موصى به للإنتاج: ترحيل مالي محمي بالكامل، إيصالات رسمية، نسخ احتياطي يومي، وفوترة مستقلة للعمارة.
-                </p>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('spark-sandbox')}
-                className={`p-4 rounded-xl border text-right transition-colors ${
-                  mode === 'spark-sandbox'
-                    ? 'border-teal-600 bg-teal-50/70'
-                    : 'border-slate-200 hover:bg-slate-50'
-                }`}
-              >
-                <div className="font-display text-sm font-bold text-slate-900">
-                  التجربة المجانية الآمنة ($0 Spark Sandbox)
-                </div>
-                <p className="text-xs text-slate-600 mt-1">
-                  بدون بطاقة بنكية: إعلانات وبلاغات صيانة ومعاينة للعمارة، مع قفل الترحيل المالي لحين الترقية.
+                  للعمارات التي ترغب في مشروع مستقل بالكامل تحت حساب رئيس الاتحاد مع دوال سحابية وفوترة منفصلة.
                 </p>
               </button>
             </div>
           </div>
 
+          {wizardError && (
+            <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+              {wizardError}
+            </div>
+          )}
+
           <div className="flex justify-end pt-3 border-t border-slate-100">
-            <button
-              type="button"
-              disabled={!canProceedStep1}
-              onClick={() => setStep(2)}
-              className="inline-flex items-center gap-2 px-5 py-2.5 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800 disabled:opacity-40"
-            >
-              <span>التالي: ميثاق استقلالية البيانات</span>
-              <ArrowLeft className="w-4 h-4" />
-            </button>
+            {mode === 'spark-live' ? (
+              <button
+                type="button"
+                disabled={!canProceedStep1 || wizardBusy}
+                onClick={() => void handleInstantSparkCreate()}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800 disabled:opacity-40"
+              >
+                <span>{wizardBusy ? 'جارٍ إنشاء العمارة...' : 'إنشاء العمارة وبدء العمل فورًا'}</span>
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!canProceedStep1}
+                onClick={() => setStep(2)}
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800 disabled:opacity-40"
+              >
+                <span>التالي: ميثاق استقلالية البيانات</span>
+                <ArrowLeft className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -544,6 +607,7 @@ export const JoinBuildingScreen: React.FC<{
     role: DemoRole;
     unitCode?: string;
     isLive?: boolean;
+    sparkLink?: HubBuildingLink;
   }) => void;
   onNavigate: (screen: ScreenId) => void;
 }> = ({
@@ -579,28 +643,49 @@ export const JoinBuildingScreen: React.FC<{
       return;
     }
 
-    // Live Sovereign Join when signed into Hub and targeting a real Hub buildingId (BLD-...)
-    if (liveHubUser && /^BLD-[A-F0-9]{12}$/.test(buildingIdInput.trim().toUpperCase())) {
+    // Live Join (Free Spark Workspace first, then Sovereign Blaze fallback) when signed in with BLD-... ID
+    if (liveHubUser && /^BLD-[A-Z0-9]+$/.test(buildingIdInput.trim().toUpperCase())) {
       setBusy(true);
       try {
         const targetId = buildingIdInput.trim().toUpperCase();
-        const resolved = await resolveBuildingForJoinLive(targetId);
-        const token = await getHubPlatformIdToken(false);
-        const res = await liveRedeemInviteOnTenant({
-          publicConfig: resolved.publicConfig,
-          hubPlatformIdToken: token,
-          fullName: fullName.trim() || liveHubUser.displayName,
+        const sparkRes = await sparkRedeemInvite({
+          buildingId: targetId,
           inviteCode: cleaned,
+          user: {
+            ...liveHubUser,
+            displayName: fullName.trim() || liveHubUser.displayName,
+          },
         });
-        if (!res.ok || !res.data) {
-          setError(res.error ?? 'تعذر تفعيل الدعوة. تأكد من صلاحية الكود.');
+        if (sparkRes.ok) {
+          onJoinSuccess({
+            buildingId: targetId,
+            role: sparkRes.role,
+            isLive: true,
+            sparkLink: sparkRes.link,
+          });
           return;
         }
-        onJoinSuccess({
-          buildingId: resolved.buildingId,
-          role: mapBackendRoleToUiRole(res.data.role),
-          isLive: true,
-        });
+
+        // Fallback to Sovereign Blaze Cloud Function flow if not a Spark workspace
+        if (/^BLD-[A-F0-9]{12}$/.test(targetId)) {
+          const resolved = await resolveBuildingForJoinLive(targetId);
+          const token = await getHubPlatformIdToken(false);
+          const res = await liveRedeemInviteOnTenant({
+            publicConfig: resolved.publicConfig,
+            hubPlatformIdToken: token,
+            fullName: fullName.trim() || liveHubUser.displayName,
+            inviteCode: cleaned,
+          });
+          if (res.ok && res.data) {
+            onJoinSuccess({
+              buildingId: resolved.buildingId,
+              role: mapBackendRoleToUiRole(res.data.role),
+              isLive: true,
+            });
+            return;
+          }
+        }
+        setError(sparkRes.error);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'تعذر الاتصال بالعمارة.');
       } finally {

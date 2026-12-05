@@ -1,4 +1,5 @@
 import * as admin from 'firebase-admin';
+import { getFirestore } from 'firebase-admin/firestore';
 import { onCall, HttpsError, type CallableRequest } from 'firebase-functions/v2/https';
 import {
   buildCanonicalTenantFunctionUrl,
@@ -18,8 +19,9 @@ import {
  * ZERO customer-building financial records, receipts, or IAM keys ever touch this project.
  */
 
-admin.initializeApp();
-const db = admin.firestore();
+const hubApp = admin.initializeApp();
+const HUB_DB_ID = (process.env.MK_HUB_FIRESTORE_DATABASE_ID ?? '').trim();
+const db = HUB_DB_ID && HUB_DB_ID !== '(default)' ? getFirestore(hubApp, HUB_DB_ID) : getFirestore(hubApp);
 
 const HUB_PROJECT_ID = process.env.GCLOUD_PROJECT ?? process.env.GOOGLE_CLOUD_PROJECT ?? '';
 const HUB_PAIRING_PEPPER = (process.env.MK_HUB_PAIRING_PEPPER ?? '').trim();
