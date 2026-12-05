@@ -1,12 +1,24 @@
 import type {
   AllocationMethod,
+  BudgetLine,
   BuildingData,
+  ChargeItem,
+  ExpenseIncomeEntry,
   FinancialAccountId,
+  PaymentAllocationRecord,
   Person,
   Unit,
 } from '../types';
 
 export const OWNERSHIP_SUM_TOLERANCE_PCT = 0.01;
+
+/**
+ * EXP-002: Only posted/reversed entries affect live account balances, expense totals, trends, and budget actuals.
+ * Entries in 'pending_approval' or 'rejected' status have ZERO ledger impact.
+ */
+export function isPostedIncomeExpense(entry: ExpenseIncomeEntry): boolean {
+  return entry.status !== 'pending_approval' && entry.status !== 'rejected';
+}
 const CANONICAL_PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
 
@@ -224,19 +236,24 @@ export function computeAccountDetails(
   for (const r of building.receipts) {
     if (r.accountId !== accountId) continue;
     const unit = building.units.find((u) => u.id === r.unitId);
+    const isReversal = Boolean(r.isReversal);
     rawEvents.push({
       id: `rcp-${r.id}`,
       date: r.issuedAt,
-      kind: 'وارد',
-      source: 'إيصال سداد وحدة',
-      description: `تحصيل وحدة ${unit?.code ?? r.unitId} (${r.period})`,
+      kind: isReversal ? 'منصرف' : 'وارد',
+      source: isReversal ? 'عكس إيصال سداد' : 'إيصال سداد وحدة',
+      description: isReversal
+        ? `عكس تحصيل وحدة ${unit?.code ?? r.unitId} (${r.reversalReason ?? r.period})`
+        : `تحصيل وحدة ${unit?.code ?? r.unitId} (${r.period})`,
       reference: r.receiptNumber,
       amountMinor: resolveAmountMinor(r.amountEgp, r.amountMinor),
+      isReversal,
     });
   }
 
   for (const entry of building.incomeExpenses) {
     if (entry.accountId !== accountId) continue;
+    if (!isPostedIncomeExpense(entry)) continue;
     const isReversal = Boolean(entry.isReversal);
     // Normal expense => outflow; Reversal of expense => inflow (restores account).
     // Normal misc income => inflow; Reversal of misc income => outflow.
@@ -335,7 +352,10 @@ export function computeUnitFinancials(
 
   const totalPaidMinor = building.receipts
     .filter((r) => r.unitId === unit.id)
-    .reduce((sum, r) => sum + resolveAmountMinor(r.amountEgp, r.amountMinor), 0);
+    .reduce((sum, r) => {
+      const amt = resolveAmountMinor(r.amountEgp, r.amountMinor);
+      return sum + (r.isReversal ? -amt : amt);
+    }, 0);
 
   const pendingSubmissionsMinor = building.paymentSubmissions
     .filter((s) => s.unitId === unit.id && s.status === 'قيد المراجعة')
@@ -443,10 +463,10 @@ export function computeBuildingSummary(building: BuildingData) {
     (s, c) => s + resolveAmountMinor(c.amountEgp, c.amountMinor),
     0
   );
-  const totalCollectedMinor = building.receipts.reduce(
-    (s, r) => s + resolveAmountMinor(r.amountEgp, r.amountMinor),
-    0
-  );
+  const totalCollectedMinor = building.receipts.reduce((s, r) => {
+    const amt = resolveAmountMinor(r.amountEgp, r.amountMinor);
+    return s + (r.isReversal ? -amt : amt);
+  }, 0);
 
   // DEF-ACC-008: Calculate Gross Receivables (1200) and Advance Credits (2100) independently.
   // One unit's advance credit NEVER hides another unit's arrears.
@@ -467,18 +487,22 @@ export function computeBuildingSummary(building: BuildingData) {
     totalBilledMinor > 0 ? (settledBilledMinor / totalBilledMinor) * 100 : 100;
 
   const totalExpensesMinor = building.incomeExpenses
-    .filter((e) => e.type === 'مصروف')
+    .filter((e) => e.type === 'مصروف' && isPostedIncomeExpense(e))
     .reduce((s, e) => {
       const amt = resolveAmountMinor(e.amountEgp, e.amountMinor);
       return s + (e.isReversal ? -amt : amt);
     }, 0);
 
   const totalMiscIncomeMinor = building.incomeExpenses
-    .filter((e) => e.type === 'إيراد متنوع')
+    .filter((e) => e.type === 'إيراد متنوع' && isPostedIncomeExpense(e))
     .reduce((s, e) => {
       const amt = resolveAmountMinor(e.amountEgp, e.amountMinor);
       return s + (e.isReversal ? -amt : amt);
     }, 0);
+
+  const pendingExpenseApprovalsCount = building.incomeExpenses.filter(
+    (e) => e.status === 'pending_approval'
+  ).length;
 
   const pendingPaymentsCount = building.paymentSubmissions.filter(
     (p) => p.status === 'قيد المراجعة'
@@ -511,6 +535,7 @@ export function computeBuildingSummary(building: BuildingData) {
     totalMiscIncome: minorToEgp(totalMiscIncomeMinor),
     totalMiscIncomeMinor,
     pendingPaymentsCount,
+    pendingExpenseApprovalsCount,
     openTicketsCount,
   };
 }
@@ -546,6 +571,7 @@ export function computeMonthlyTrends(building: BuildingData) {
     if (key) periodSet.add(key);
   }
   for (const e of building.incomeExpenses) {
+    if (!isPostedIncomeExpense(e)) continue;
     const key = toCanonicalMonthKey(e.date.slice(0, 7));
     if (key) periodSet.add(key);
   }
@@ -566,11 +592,15 @@ export function computeMonthlyTrends(building: BuildingData) {
 
     const collectedMinor = building.receipts
       .filter((r) => toCanonicalMonthKey(r.issuedAt.slice(0, 7)) === period)
-      .reduce((s, r) => s + resolveAmountMinor(r.amountEgp, r.amountMinor), 0);
+      .reduce((s, r) => {
+        const amt = resolveAmountMinor(r.amountEgp, r.amountMinor);
+        return s + (r.isReversal ? -amt : amt);
+      }, 0);
 
     const miscIncomeMinor = building.incomeExpenses
       .filter(
         (e) =>
+          isPostedIncomeExpense(e) &&
           toCanonicalMonthKey(e.date.slice(0, 7)) === period &&
           e.type === 'إيراد متنوع'
       )
@@ -582,6 +612,7 @@ export function computeMonthlyTrends(building: BuildingData) {
     const expensesMinor = building.incomeExpenses
       .filter(
         (e) =>
+          isPostedIncomeExpense(e) &&
           toCanonicalMonthKey(e.date.slice(0, 7)) === period &&
           e.type === 'مصروف'
       )
@@ -929,4 +960,277 @@ export function computeAllocationPreview(
     options
   );
   return result.rows;
+}
+
+/**
+ * RCP-003: Per-charge PaymentAllocation status & FIFO settlement ledger.
+ * Uses explicit PaymentAllocationRecord rows (non-reversed) plus deterministic FIFO
+ * allocation for legacy seeded receipts that have no explicit allocation records.
+ */
+export interface UnitChargeStatusRow {
+  charge: ChargeItem;
+  amountMinor: number;
+  amountEgp: number;
+  paidMinor: number;
+  paidEgp: number;
+  remainingMinor: number;
+  remainingEgp: number;
+  status: 'unpaid' | 'partially_paid' | 'paid';
+  allocations: PaymentAllocationRecord[];
+}
+
+export interface UnitChargeLedger {
+  unitId: string;
+  charges: UnitChargeStatusRow[];
+  totalBilledMinor: number;
+  totalAllocatedMinor: number;
+  totalRemainingMinor: number;
+  unallocatedAdvanceCreditMinor: number;
+  unallocatedAdvanceCreditEgp: number;
+}
+
+export function computeUnitChargeLedger(
+  building: BuildingData,
+  unitId: string
+): UnitChargeLedger {
+  const unitCharges = building.charges
+    .filter((c) => c.unitId === unitId)
+    .sort((a, b) => {
+      const dueCmp = a.dueDate.localeCompare(b.dueDate);
+      if (dueCmp !== 0) return dueCmp;
+      const periodCmp = a.period.localeCompare(b.period);
+      if (periodCmp !== 0) return periodCmp;
+      return a.id.localeCompare(b.id);
+    });
+
+  const allUnitAllocations = (building.paymentAllocations ?? []).filter(
+    (a) => a.unitId === unitId
+  );
+  const activeAllocations = allUnitAllocations.filter((a) => !a.reversed);
+
+  const explicitByCharge = new Map<string, PaymentAllocationRecord[]>();
+  const explicitlyTrackedReceiptIds = new Set<string>();
+  for (const a of allUnitAllocations) {
+    if (a.receiptId) explicitlyTrackedReceiptIds.add(a.receiptId);
+  }
+  for (const a of activeAllocations) {
+    const list = explicitByCharge.get(a.chargeId) ?? [];
+    list.push(a);
+    explicitByCharge.set(a.chargeId, list);
+  }
+
+  const unitReceipts = building.receipts.filter((r) => r.unitId === unitId);
+  const netPaidMinor = unitReceipts.reduce((sum, r) => {
+    const amt = resolveAmountMinor(r.amountEgp, r.amountMinor);
+    return sum + (r.isReversal ? -amt : amt);
+  }, 0);
+
+  const receiptById = new Map(unitReceipts.map((r) => [r.id, r]));
+
+  // Legacy receipts are receipts without explicit PaymentAllocation management (e.g., initial seed data).
+  let legacyPoolMinor = unitReceipts.reduce((sum, r) => {
+    const reversedTarget = r.reversesReceiptId
+      ? receiptById.get(r.reversesReceiptId)
+      : undefined;
+    const isManaged =
+      Boolean(r.allocationManaged) ||
+      Boolean(reversedTarget?.allocationManaged) ||
+      explicitlyTrackedReceiptIds.has(r.id) ||
+      Boolean(
+        r.reversesReceiptId &&
+          explicitlyTrackedReceiptIds.has(r.reversesReceiptId)
+      );
+    if (isManaged) {
+      return sum;
+    }
+    const amt = resolveAmountMinor(r.amountEgp, r.amountMinor);
+    return sum + (r.isReversal ? -amt : amt);
+  }, 0);
+  legacyPoolMinor = Math.max(0, legacyPoolMinor);
+
+  const chargeRows: UnitChargeStatusRow[] = unitCharges.map((charge) => {
+    const amountMinor = resolveAmountMinor(charge.amountEgp, charge.amountMinor);
+    const chargeAllocs = explicitByCharge.get(charge.id) ?? [];
+    const explicitPaid = Math.min(
+      amountMinor,
+      chargeAllocs.reduce((s, a) => s + a.amountMinor, 0)
+    );
+    let paidMinor = explicitPaid;
+
+    // Apply legacy seeded receipts FIFO to remaining unpaid portion
+    if (legacyPoolMinor > 0 && paidMinor < amountMinor) {
+      const legacyApply = Math.min(legacyPoolMinor, amountMinor - paidMinor);
+      paidMinor += legacyApply;
+      legacyPoolMinor -= legacyApply;
+    }
+
+    const remainingMinor = Math.max(0, amountMinor - paidMinor);
+    const status: UnitChargeStatusRow['status'] =
+      remainingMinor === 0
+        ? 'paid'
+        : paidMinor > 0
+          ? 'partially_paid'
+          : 'unpaid';
+
+    return {
+      charge,
+      amountMinor,
+      amountEgp: minorToEgp(amountMinor),
+      paidMinor,
+      paidEgp: minorToEgp(paidMinor),
+      remainingMinor,
+      remainingEgp: minorToEgp(remainingMinor),
+      status,
+      allocations: chargeAllocs,
+    };
+  });
+
+  const totalBilledMinor = chargeRows.reduce((s, r) => s + r.amountMinor, 0);
+  const totalAllocatedMinor = chargeRows.reduce((s, r) => s + r.paidMinor, 0);
+  const totalRemainingMinor = chargeRows.reduce((s, r) => s + r.remainingMinor, 0);
+  const unallocatedAdvanceCreditMinor = Math.max(
+    0,
+    netPaidMinor - totalAllocatedMinor
+  );
+
+  return {
+    unitId,
+    charges: chargeRows,
+    totalBilledMinor,
+    totalAllocatedMinor,
+    totalRemainingMinor,
+    unallocatedAdvanceCreditMinor,
+    unallocatedAdvanceCreditEgp: minorToEgp(unallocatedAdvanceCreditMinor),
+  };
+}
+
+/**
+ * BUD-001: Planned vs Actual Budget Variance Engine (integer minor units).
+ * Counts ONLY posted (non-pending, non-rejected) expenses, netting reversals accurately.
+ */
+export interface BudgetVarianceRow {
+  category: string;
+  fiscalYear: string;
+  budgetLineId?: string;
+  notes?: string;
+  plannedMinor: number;
+  plannedEgp: number;
+  actualMinor: number;
+  actualEgp: number;
+  /** Positive = remaining under budget; Negative = overrun above budget */
+  varianceMinor: number;
+  varianceEgp: number;
+  utilizationPct: number;
+  status: 'within_budget' | 'warning' | 'overrun' | 'unbudgeted';
+}
+
+export interface BudgetVarianceSummary {
+  fiscalYear: string;
+  rows: BudgetVarianceRow[];
+  totalPlannedMinor: number;
+  totalPlannedEgp: number;
+  totalActualMinor: number;
+  totalActualEgp: number;
+  totalVarianceMinor: number;
+  totalVarianceEgp: number;
+  utilizationPct: number;
+  overrunCount: number;
+  warningCount: number;
+}
+
+export function computeBudgetVariance(
+  building: BuildingData,
+  fiscalYear?: string
+): BudgetVarianceSummary {
+  const year = fiscalYear?.trim() || getTodayIsoDate().slice(0, 4);
+  const lines: BudgetLine[] = (building.budgetLines ?? []).filter(
+    (b) => b.fiscalYear === year
+  );
+
+  const actualByCategory = new Map<string, number>();
+  for (const e of building.incomeExpenses) {
+    if (e.type !== 'مصروف') continue;
+    if (!isPostedIncomeExpense(e)) continue;
+    if (e.date.slice(0, 4) !== year) continue;
+    const amt = resolveAmountMinor(e.amountEgp, e.amountMinor);
+    const signed = e.isReversal ? -amt : amt;
+    actualByCategory.set(
+      e.category,
+      (actualByCategory.get(e.category) ?? 0) + signed
+    );
+  }
+
+  const seenCategories = new Set<string>();
+  const rows: BudgetVarianceRow[] = [];
+
+  for (const line of lines) {
+    seenCategories.add(line.category);
+    const plannedMinor = resolveAmountMinor(line.plannedEgp, line.plannedMinor);
+    const actualMinor = Math.max(0, actualByCategory.get(line.category) ?? 0);
+    const varianceMinor = plannedMinor - actualMinor;
+    const utilizationPct =
+      plannedMinor > 0 ? (actualMinor / plannedMinor) * 100 : 0;
+    const status: BudgetVarianceRow['status'] =
+      actualMinor > plannedMinor
+        ? 'overrun'
+        : utilizationPct >= 85
+          ? 'warning'
+          : 'within_budget';
+
+    rows.push({
+      category: line.category,
+      fiscalYear: year,
+      budgetLineId: line.id,
+      notes: line.notes,
+      plannedMinor,
+      plannedEgp: minorToEgp(plannedMinor),
+      actualMinor,
+      actualEgp: minorToEgp(actualMinor),
+      varianceMinor,
+      varianceEgp: minorToEgp(varianceMinor),
+      utilizationPct,
+      status,
+    });
+  }
+
+  // Include posted expense categories that have no planned budget line yet
+  for (const [category, rawActual] of actualByCategory.entries()) {
+    if (seenCategories.has(category)) continue;
+    const actualMinor = Math.max(0, rawActual);
+    if (actualMinor === 0) continue;
+    rows.push({
+      category,
+      fiscalYear: year,
+      plannedMinor: 0,
+      plannedEgp: 0,
+      actualMinor,
+      actualEgp: minorToEgp(actualMinor),
+      varianceMinor: -actualMinor,
+      varianceEgp: minorToEgp(-actualMinor),
+      utilizationPct: 100,
+      status: 'unbudgeted',
+    });
+  }
+
+  const totalPlannedMinor = rows.reduce((s, r) => s + r.plannedMinor, 0);
+  const totalActualMinor = rows.reduce((s, r) => s + r.actualMinor, 0);
+  const totalVarianceMinor = totalPlannedMinor - totalActualMinor;
+  const utilizationPct =
+    totalPlannedMinor > 0 ? (totalActualMinor / totalPlannedMinor) * 100 : 0;
+
+  return {
+    fiscalYear: year,
+    rows,
+    totalPlannedMinor,
+    totalPlannedEgp: minorToEgp(totalPlannedMinor),
+    totalActualMinor,
+    totalActualEgp: minorToEgp(totalActualMinor),
+    totalVarianceMinor,
+    totalVarianceEgp: minorToEgp(totalVarianceMinor),
+    utilizationPct,
+    overrunCount: rows.filter(
+      (r) => r.status === 'overrun' || r.status === 'unbudgeted'
+    ).length,
+    warningCount: rows.filter((r) => r.status === 'warning').length,
+  };
 }

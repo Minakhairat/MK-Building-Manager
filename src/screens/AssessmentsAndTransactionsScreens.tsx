@@ -8,10 +8,12 @@ import {
   RotateCcw,
   Save,
   Search,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import type {
   AllocationMethod,
+  BudgetLine,
   BuildingData,
   ChargeItem,
   DemoRole,
@@ -24,6 +26,7 @@ import { generateAssessmentRunId } from '../utils/accountingEngine';
 import {
   allocationMethodLabel,
   computeAccountDetails,
+  computeBudgetVariance,
   evaluateAllocation,
   formatEgp,
   formatMinorEgp,
@@ -510,7 +513,29 @@ export const IncomeExpensesScreen: React.FC<{
     replacementAmountInput?: number | string;
     replacementDescription?: string;
   }) => ActionOutcome;
-}> = ({ building, activeRole, onAddEntry, onReverseEntry }) => {
+  onApprovePendingExpense: (entryId: string) => ActionOutcome;
+  onRejectPendingExpense: (entryId: string, reason: string) => ActionOutcome;
+  onUpsertBudgetLine: (payload: {
+    id?: string;
+    fiscalYear: string;
+    category: string;
+    plannedAmountInput: number | string;
+    notes?: string;
+  }) => ActionOutcome;
+  onDeleteBudgetLine: (budgetLineId: string) => ActionOutcome;
+}> = ({
+  building,
+  activeRole,
+  onAddEntry,
+  onReverseEntry,
+  onApprovePendingExpense,
+  onRejectPendingExpense,
+  onUpsertBudgetLine,
+  onDeleteBudgetLine,
+}) => {
+  const [activeTab, setActiveTab] = useState<'ledger' | 'approvals' | 'budget'>(
+    'ledger'
+  );
   const [filterType, setFilterType] = useState<'الكل' | 'مصروف' | 'إيراد متنوع'>(
     'الكل'
   );
@@ -526,6 +551,28 @@ export const IncomeExpensesScreen: React.FC<{
   const [authorizeBankOverdraft, setAuthorizeBankOverdraft] = useState(false);
   const [overdraftReason, setOverdraftReason] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [actionBanner, setActionBanner] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  // Reject pending expense modal state (EXP-002)
+  const [rejectingEntry, setRejectingEntry] = useState<ExpenseIncomeEntry | null>(
+    null
+  );
+  const [rejectReason, setRejectReason] = useState('');
+  const [rejectError, setRejectError] = useState<string | null>(null);
+
+  // Budget CRUD modal state (BUD-001)
+  const [budgetYear, setBudgetYear] = useState<string>(
+    getTodayIsoDate().slice(0, 4)
+  );
+  const [budgetModalOpen, setBudgetModalOpen] = useState(false);
+  const [editingBudgetId, setEditingBudgetId] = useState<string | undefined>(
+    undefined
+  );
+  const [budgetCategory, setBudgetCategory] = useState('');
+  const [budgetPlannedInput, setBudgetPlannedInput] = useState('5000');
+  const [budgetNotes, setBudgetNotes] = useState('');
+  const [budgetError, setBudgetError] = useState<string | null>(null);
 
   // Reversal modal state (DEF-ACC-007)
   const [reversingEntry, setReversingEntry] = useState<ExpenseIncomeEntry | null>(
@@ -537,6 +584,11 @@ export const IncomeExpensesScreen: React.FC<{
   const [replacementAmountInput, setReplacementAmountInput] = useState('');
   const [replacementDescription, setReplacementDescription] = useState('');
   const [reversalError, setReversalError] = useState<string | null>(null);
+
+  const pendingApprovals = building.incomeExpenses.filter(
+    (e) => e.type === 'مصروف' && e.status === 'pending_approval'
+  );
+  const budgetSummary = computeBudgetVariance(building, budgetYear);
 
   const filtered = building.incomeExpenses
     .filter((e) => {
@@ -565,6 +617,14 @@ export const IncomeExpensesScreen: React.FC<{
     wouldOverdraft &&
     accountId === 'bank' &&
     building.overdraftPolicy.bank === 'warn_with_authorization';
+  const willQueueForApproval =
+    type === 'مصروف' &&
+    parsedDraftAmount.ok &&
+    Boolean(building.expenseApprovalPolicy?.enabled) &&
+    !showBankOverdraftAuth &&
+    (parsedDraftAmount.minor >
+      (building.expenseApprovalPolicy?.dualControlThresholdMinor ?? 500000) ||
+      activeRole === 'عضو مجلس إدارة');
 
   const openAddModal = () => {
     setType('مصروف');
@@ -583,6 +643,8 @@ export const IncomeExpensesScreen: React.FC<{
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     setFormError(null);
+    setActionError(null);
+    setActionBanner(null);
     const outcome = onAddEntry({
       type,
       category: category.trim(),
@@ -604,6 +666,66 @@ export const IncomeExpensesScreen: React.FC<{
       return;
     }
     setModalOpen(false);
+    if (willQueueForApproval) {
+      setActionBanner(
+        'تم تسجيل المصروف بحالة «بانتظار الاعتماد» (بدون أثر على الأرصدة حتى يتم اعتماده من دور مخوّل آخر).'
+      );
+      setActiveTab('approvals');
+    }
+  };
+
+  const handleApprovePending = (entryId: string) => {
+    setActionError(null);
+    setActionBanner(null);
+    const outcome = onApprovePendingExpense(entryId);
+    if (!outcome.ok) {
+      setActionError(outcome.error ?? 'تعذر اعتماد المصروف.');
+      return;
+    }
+    setActionBanner('تم اعتماد وترحيل المصروف بنجاح وتحديث رصيد الحساب والميزانية.');
+  };
+
+  const handleConfirmRejectPending = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejectingEntry) return;
+    setRejectError(null);
+    const outcome = onRejectPendingExpense(rejectingEntry.id, rejectReason.trim());
+    if (!outcome.ok) {
+      setRejectError(outcome.error ?? 'تعذر رفض المصروف.');
+      return;
+    }
+    setRejectingEntry(null);
+    setRejectReason('');
+    setActionBanner('تم رفض المصروف المعلق وتوثيق السبب بدون أي أثر مالي.');
+  };
+
+  const openBudgetModal = (existing?: BudgetLine) => {
+    setEditingBudgetId(existing?.id);
+    setBudgetCategory(existing?.category ?? '');
+    setBudgetPlannedInput(
+      existing ? String(minorToEgp(existing.plannedMinor)) : '5000'
+    );
+    setBudgetNotes(existing?.notes ?? '');
+    setBudgetError(null);
+    setBudgetModalOpen(true);
+  };
+
+  const handleSaveBudgetLine = (e: React.FormEvent) => {
+    e.preventDefault();
+    setBudgetError(null);
+    const outcome = onUpsertBudgetLine({
+      id: editingBudgetId,
+      fiscalYear: budgetYear,
+      category: budgetCategory.trim(),
+      plannedAmountInput: budgetPlannedInput,
+      notes: budgetNotes.trim() || undefined,
+    });
+    if (!outcome.ok) {
+      setBudgetError(outcome.error ?? 'تعذر حفظ بند الميزانية.');
+      return;
+    }
+    setBudgetModalOpen(false);
+    setActionBanner('تم حفظ بند الميزانية وتحديث مقارنة المخطط مقابل الفعلي.');
   };
 
   const openReversalModal = (entry: ExpenseIncomeEntry) => {
@@ -643,160 +765,517 @@ export const IncomeExpensesScreen: React.FC<{
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
-            الإيرادات المتنوعة والمصروفات
+            الإيرادات والمصروفات والميزانية
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            تسجيل القيود بدقة القرش ومنع التعديل المباشر بعد الترحيل — يتم التصحيح حصراً عبر قيد عكسي / تسوية تجريبية موثقة (DEMO).
+            تسجيل القيود بدقة القرش، الرقابة المزدوجة على المصروفات (EXP-002)، ومقارنة الميزانية مقابل الفعلي (BUD-001).
           </p>
         </div>
-        <button
-          type="button"
-          onClick={openAddModal}
-          className="inline-flex items-center gap-2 px-4 py-2 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>تسجيل قيد جديد</span>
-        </button>
-      </div>
-
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="بحث بالبيان، البند، المرجع، أو المورد..."
-            className="w-full pr-9 pl-3 py-2 bg-white border border-slate-200 rounded-lg text-sm"
-          />
-        </div>
-        <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-          {(['الكل', 'مصروف', 'إيراد متنوع'] as const).map((t) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
             <button
-              key={t}
               type="button"
-              onClick={() => setFilterType(t)}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
-                filterType === t
+              onClick={() => setActiveTab('ledger')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                activeTab === 'ledger'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              {t}
+              السجل المالي ({building.incomeExpenses.length})
             </button>
-          ))}
+            <button
+              type="button"
+              onClick={() => setActiveTab('approvals')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                activeTab === 'approvals'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              بانتظار الاعتماد ({pendingApprovals.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('budget')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap ${
+                activeTab === 'budget'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              الميزانية مقابل الفعلي
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={openAddModal}
+            className="inline-flex items-center gap-2 px-4 py-2 bg-teal-700 text-white text-sm font-medium rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>تسجيل قيد جديد</span>
+          </button>
         </div>
       </div>
 
-      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm text-right">
-            <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
-              <tr>
-                <th className="py-3 px-4">التاريخ / المرجع</th>
-                <th className="py-3 px-4">النوع والحالة</th>
-                <th className="py-3 px-4">البند والبيان</th>
-                <th className="py-3 px-4">الحساب</th>
-                <th className="py-3 px-4">المبلغ</th>
-                <th className="py-3 px-4">إجراء (غير قابل للتعديل)</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {filtered.map((item) => {
-                const isReversed = Boolean(item.reversedByEntryId);
-                const isReversal = Boolean(item.isReversal);
-                const isEffectiveOutflow =
-                  (item.type === 'مصروف' && !isReversal) ||
-                  (item.type === 'إيراد متنوع' && isReversal);
-                return (
-                  <tr
-                    key={item.id}
-                    className={
-                      isReversed
-                        ? 'bg-slate-50/70 text-slate-500'
-                        : 'hover:bg-slate-50'
-                    }
-                  >
-                    <td className="py-3 px-4 font-mono-num text-xs">
-                      <div>{item.date}</div>
-                      <div className="text-slate-400">{item.reference}</div>
-                    </td>
-                    <td className="py-3 px-4 text-xs font-semibold space-y-1">
-                      <div
+      {actionBanner && (
+        <div className="px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center justify-between gap-3">
+          <span>{actionBanner}</span>
+          <button
+            type="button"
+            onClick={() => setActionBanner(null)}
+            className="font-semibold text-emerald-800 hover:underline shrink-0"
+          >
+            إخفاء
+          </button>
+        </div>
+      )}
+
+      {actionError && (
+        <div className="px-4 py-3 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-900 flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0" />
+          <span>{actionError}</span>
+        </div>
+      )}
+
+      {activeTab === 'ledger' && (
+        <>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative flex-1 min-w-[220px]">
+              <Search className="w-4 h-4 text-slate-400 absolute right-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="بحث بالبيان، البند، المرجع، أو المورد..."
+                className="w-full pr-9 pl-3 py-2 bg-white border border-slate-200 rounded-lg text-sm"
+              />
+            </div>
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
+              {(['الكل', 'مصروف', 'إيراد متنوع'] as const).map((t) => (
+                <button
+                  key={t}
+                  type="button"
+                  onClick={() => setFilterType(t)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-md whitespace-nowrap shrink-0 ${
+                    filterType === t
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {t}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-right">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                  <tr>
+                    <th className="py-3 px-4">التاريخ / المرجع</th>
+                    <th className="py-3 px-4">النوع والحالة</th>
+                    <th className="py-3 px-4">البند والبيان</th>
+                    <th className="py-3 px-4">الحساب</th>
+                    <th className="py-3 px-4">المبلغ</th>
+                    <th className="py-3 px-4">إجراء (غير قابل للتعديل)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {filtered.map((item) => {
+                    const isReversed = Boolean(item.reversedByEntryId);
+                    const isReversal = Boolean(item.isReversal);
+                    const isPending = item.status === 'pending_approval';
+                    const isRejected = item.status === 'rejected';
+                    const isEffectiveOutflow =
+                      (item.type === 'مصروف' && !isReversal) ||
+                      (item.type === 'إيراد متنوع' && isReversal);
+                    return (
+                      <tr
+                        key={item.id}
                         className={
-                          isReversal
-                            ? 'text-indigo-700'
-                            : item.type === 'مصروف'
-                              ? 'text-rose-700'
-                              : 'text-emerald-700'
+                          isReversed || isRejected
+                            ? 'bg-slate-50/70 text-slate-500'
+                            : isPending
+                              ? 'bg-amber-50/40 hover:bg-amber-50/70'
+                              : 'hover:bg-slate-50'
                         }
                       >
-                        {isReversal ? `قيد عكسي (${item.type})` : item.type}
-                      </div>
-                      {isReversed && (
-                        <div className="text-[11px] text-amber-700 font-medium">
-                          معكوس — قيد تاريخي مقفل
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-3 px-4">
-                      <div
-                        className={`font-medium ${
-                          isReversed
-                            ? 'line-through text-slate-500'
-                            : 'text-slate-900'
-                        }`}
-                      >
-                        {item.description}
-                      </div>
-                      <div className="text-xs text-slate-500">
-                        {item.category}
-                        {item.supplierName ? ` · ${item.supplierName}` : ''}
-                      </div>
-                      {item.reversalReason && (
-                        <div className="text-[11px] text-indigo-700 mt-0.5">
-                          سبب العكس: {item.reversalReason}
-                        </div>
-                      )}
-                      {item.overdraftAuthorizedBy && (
-                        <div className="text-[11px] text-amber-700 mt-0.5">
-                          تفويض سحب بنكي على المكشوف: {item.overdraftAuthorizedBy}
-                          {item.overdraftReason ? ` — ${item.overdraftReason}` : ''}
-                        </div>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-xs text-slate-600">
-                      {building.accountMeta[item.accountId].label}
-                    </td>
-                    <td
-                      className={`py-3 px-4 font-mono-num font-semibold ${
-                        isEffectiveOutflow ? 'text-rose-700' : 'text-emerald-700'
-                      }`}
-                    >
-                      {isEffectiveOutflow ? '−' : '+'}
-                      {formatEgp(item.amountEgp)}
-                    </td>
-                    <td className="py-3 px-4">
-                      {!isReversal && !isReversed ? (
-                        <button
-                          type="button"
-                          onClick={() => openReversalModal(item)}
-                          className="inline-flex items-center gap-1 text-xs font-medium text-amber-800 hover:text-amber-950 hover:underline whitespace-nowrap"
+                        <td className="py-3 px-4 font-mono-num text-xs">
+                          <div>{item.date}</div>
+                          <div className="text-slate-400">{item.reference}</div>
+                        </td>
+                        <td className="py-3 px-4 text-xs font-semibold space-y-1">
+                          <div
+                            className={
+                              isReversal
+                                ? 'text-indigo-700'
+                                : item.type === 'مصروف'
+                                  ? 'text-rose-700'
+                                  : 'text-emerald-700'
+                            }
+                          >
+                            {isReversal ? `قيد عكسي (${item.type})` : item.type}
+                          </div>
+                          {isPending && (
+                            <div className="text-[11px] text-amber-800 font-semibold">
+                              بانتظار الاعتماد (بلا أثر مالي)
+                            </div>
+                          )}
+                          {isRejected && (
+                            <div className="text-[11px] text-rose-700 font-semibold">
+                              مرفوض (بلا أثر مالي)
+                            </div>
+                          )}
+                          {isReversed && (
+                            <div className="text-[11px] text-amber-700 font-medium">
+                              معكوس — قيد تاريخي مقفل
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div
+                            className={`font-medium ${
+                              isReversed || isRejected
+                                ? 'line-through text-slate-500'
+                                : 'text-slate-900'
+                            }`}
+                          >
+                            {item.description}
+                          </div>
+                          <div className="text-xs text-slate-500">
+                            {item.category}
+                            {item.supplierName ? ` · ${item.supplierName}` : ''}
+                            {item.approvedByRole && !isPending && !isRejected
+                              ? ` · معتمد: ${item.approvedByRole}`
+                              : ''}
+                          </div>
+                          {item.rejectionReason && (
+                            <div className="text-[11px] text-rose-700 mt-0.5">
+                              سبب الرفض ({item.rejectedByRole}): {item.rejectionReason}
+                            </div>
+                          )}
+                          {item.reversalReason && (
+                            <div className="text-[11px] text-indigo-700 mt-0.5">
+                              سبب العكس: {item.reversalReason}
+                            </div>
+                          )}
+                          {item.overdraftAuthorizedBy && (
+                            <div className="text-[11px] text-amber-700 mt-0.5">
+                              تفويض سحب بنكي على المكشوف: {item.overdraftAuthorizedBy}
+                              {item.overdraftReason ? ` — ${item.overdraftReason}` : ''}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 text-xs text-slate-600">
+                          {building.accountMeta[item.accountId].label}
+                        </td>
+                        <td
+                          className={`py-3 px-4 font-mono-num font-semibold ${
+                            isPending || isRejected
+                              ? 'text-slate-500'
+                              : isEffectiveOutflow
+                                ? 'text-rose-700'
+                                : 'text-emerald-700'
+                          }`}
                         >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          <span>عكس / تسوية (تجريبي)</span>
-                        </button>
-                      ) : (
-                        <span className="text-[11px] text-slate-400">مقفل</span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                          {isPending || isRejected
+                            ? ''
+                            : isEffectiveOutflow
+                              ? '−'
+                              : '+'}
+                          {formatEgp(item.amountEgp)}
+                        </td>
+                        <td className="py-3 px-4">
+                          {isPending ? (
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('approvals')}
+                              className="text-xs font-semibold text-amber-800 hover:underline"
+                            >
+                              مراجعة الاعتماد
+                            </button>
+                          ) : !isReversal && !isReversed && !isRejected ? (
+                            <button
+                              type="button"
+                              onClick={() => openReversalModal(item)}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-amber-800 hover:text-amber-950 hover:underline whitespace-nowrap"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>عكس / تسوية (تجريبي)</span>
+                            </button>
+                          ) : (
+                            <span className="text-[11px] text-slate-400">مقفل</span>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </>
+      )}
+
+      {activeTab === 'approvals' && (
+        <div className="space-y-4">
+          <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <strong>سياسة الرقابة المزدوجة (EXP-002):</strong> الدور النشط حالياً هو{' '}
+              <span className="font-semibold">{activeRole}</span>. حد الاعتماد المزدوج:{' '}
+              <span className="font-mono-num font-semibold">
+                {formatMinorEgp(
+                  building.expenseApprovalPolicy?.dualControlThresholdMinor ?? 500000
+                )}
+              </span>
+              . لا يظهر المصروف المعلق في الأرصدة أو الميزانية إلا بعد اعتماده من دور مخوّل آخر.
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl divide-y divide-slate-100">
+            {pendingApprovals.map((item) => (
+              <div
+                key={item.id}
+                className="p-5 flex flex-wrap items-center justify-between gap-4"
+              >
+                <div className="space-y-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span className="font-mono-num font-semibold text-slate-900">
+                      {item.reference}
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>{item.date}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{item.category}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{building.accountMeta[item.accountId].label}</span>
+                  </div>
+                  <div className="text-sm font-semibold text-slate-900">
+                    {item.description}
+                  </div>
+                  <div className="font-mono-num text-base font-bold text-rose-700">
+                    {formatEgp(item.amountEgp)}
+                  </div>
+                  <div className="text-xs text-slate-600">
+                    أُنشئ بواسطة: <strong>{item.createdByRole ?? item.actorRole}</strong>
+                    {item.supplierName ? ` · المورد: ${item.supplierName}` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => handleApprovePending(item.id)}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 whitespace-nowrap"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>اعتماد وترحيل</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setRejectingEntry(item);
+                      setRejectReason('');
+                      setRejectError(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 border border-slate-200 text-rose-700 text-xs font-semibold rounded-lg hover:bg-rose-50 whitespace-nowrap"
+                  >
+                    <XCircle className="w-4 h-4" />
+                    <span>رفض</span>
+                  </button>
+                </div>
+              </div>
+            ))}
+            {pendingApprovals.length === 0 && (
+              <div className="p-10 text-center text-sm text-slate-500">
+                لا توجد مصروفات بانتظار الاعتماد حالياً.
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+      )}
+
+      {activeTab === 'budget' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-slate-600 font-medium">السنة المالية:</span>
+              <input
+                type="text"
+                value={budgetYear}
+                onChange={(e) => setBudgetYear(e.target.value)}
+                className="w-24 px-3 py-1.5 bg-white border border-slate-200 rounded-lg font-mono-num text-sm"
+              />
+            </div>
+            <button
+              type="button"
+              onClick={() => openBudgetModal()}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800"
+            >
+              <Plus className="w-4 h-4" />
+              <span>إضافة بند ميزانية</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <div className="text-xs text-slate-500">إجمالي الميزانية المخططة</div>
+              <div className="font-mono-num text-xl font-semibold text-slate-900 mt-1">
+                {formatMinorEgp(budgetSummary.totalPlannedMinor)}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <div className="text-xs text-slate-500">المصروف الفعلي المرحّل</div>
+              <div className="font-mono-num text-xl font-semibold text-teal-800 mt-1">
+                {formatMinorEgp(budgetSummary.totalActualMinor)}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <div className="text-xs text-slate-500">صافي الانحراف (المتبقي)</div>
+              <div
+                className={`font-mono-num text-xl font-semibold mt-1 ${
+                  budgetSummary.totalVarianceMinor < 0
+                    ? 'text-rose-700'
+                    : 'text-emerald-700'
+                }`}
+              >
+                {formatMinorEgp(budgetSummary.totalVarianceMinor)}
+              </div>
+            </div>
+            <div className="bg-white border border-slate-200 rounded-xl p-4">
+              <div className="text-xs text-slate-500">نسبة التنفيذ والتنبيهات</div>
+              <div className="font-mono-num text-xl font-semibold text-slate-900 mt-1">
+                {budgetSummary.utilizationPct.toFixed(1)}%
+              </div>
+              <div className="text-xs text-slate-500 mt-0.5">
+                {budgetSummary.overrunCount} تجاوز / غير مدرج · {budgetSummary.warningCount} تحذير (&ge; 85%)
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm text-right">
+                <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                  <tr>
+                    <th className="py-3 px-4">البند</th>
+                    <th className="py-3 px-4">المخطط</th>
+                    <th className="py-3 px-4">الفعلي المرحّل</th>
+                    <th className="py-3 px-4">الانحراف (المتبقي)</th>
+                    <th className="py-3 px-4">التنفيذ</th>
+                    <th className="py-3 px-4">الحالة</th>
+                    <th className="py-3 px-4">إجراء</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {budgetSummary.rows.map((row) => {
+                    const existingLine = (building.budgetLines ?? []).find(
+                      (b) => b.id === row.budgetLineId
+                    );
+                    return (
+                      <tr key={row.category} className="hover:bg-slate-50">
+                        <td className="py-3 px-4">
+                          <div className="font-semibold text-slate-900">
+                            {row.category}
+                          </div>
+                          {row.notes && (
+                            <div className="text-xs text-slate-500">{row.notes}</div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 font-mono-num">
+                          {formatMinorEgp(row.plannedMinor)}
+                        </td>
+                        <td className="py-3 px-4 font-mono-num font-semibold text-slate-900">
+                          {formatMinorEgp(row.actualMinor)}
+                        </td>
+                        <td
+                          className={`py-3 px-4 font-mono-num font-semibold ${
+                            row.varianceMinor < 0
+                              ? 'text-rose-700'
+                              : 'text-emerald-700'
+                          }`}
+                        >
+                          {formatMinorEgp(row.varianceMinor)}
+                        </td>
+                        <td className="py-3 px-4 font-mono-num text-xs">
+                          {row.utilizationPct.toFixed(1)}%
+                        </td>
+                        <td className="py-3 px-4 text-xs font-semibold">
+                          <span
+                            className={
+                              row.status === 'overrun' || row.status === 'unbudgeted'
+                                ? 'text-rose-700'
+                                : row.status === 'warning'
+                                  ? 'text-amber-700'
+                                  : 'text-emerald-700'
+                            }
+                          >
+                            {row.status === 'overrun'
+                              ? 'تجاوز الميزانية'
+                              : row.status === 'unbudgeted'
+                                ? 'مصروف بدون بند ميزانية'
+                                : row.status === 'warning'
+                                  ? 'اقتراب من الحد (≥85%)'
+                                  : 'ضمن الميزانية'}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          {existingLine ? (
+                            <div className="flex items-center gap-2 text-xs">
+                              <button
+                                type="button"
+                                onClick={() => openBudgetModal(existingLine)}
+                                className="text-teal-700 font-medium hover:underline"
+                              >
+                                تعديل
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const out = onDeleteBudgetLine(existingLine.id);
+                                  if (!out.ok) setActionError(out.error ?? 'تعذر الحذف.');
+                                }}
+                                className="text-rose-700 hover:text-rose-900"
+                                title="حذف بند الميزانية"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingBudgetId(undefined);
+                                setBudgetCategory(row.category);
+                                setBudgetPlannedInput(String(row.actualEgp));
+                                setBudgetNotes('');
+                                setBudgetError(null);
+                                setBudgetModalOpen(true);
+                              }}
+                              className="text-xs font-medium text-teal-700 hover:underline"
+                            >
+                              تخصيص ميزانية
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {budgetSummary.rows.length === 0 && (
+                    <tr>
+                      <td colSpan={7} className="py-8 text-center text-slate-500 text-sm">
+                        لا توجد بنود ميزانية أو مصروفات مرحّلة للسنة المالية {budgetYear}.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add Entry Modal */}
       {modalOpen && (
@@ -914,6 +1393,12 @@ export const IncomeExpensesScreen: React.FC<{
                 </label>
               </div>
 
+              {willQueueForApproval && (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-950">
+                  سيدخل هذا المصروف قائمة <strong>بانتظار الاعتماد</strong> (الرقابة المزدوجة) دون خصم من الرصيد حتى يتم اعتماده من دور مخوّل آخر.
+                </div>
+              )}
+
               {showBankOverdraftAuth && (
                 <div className="p-3 rounded-lg bg-amber-50 border border-amber-300 space-y-2">
                   <div className="text-xs font-semibold text-amber-950">
@@ -952,7 +1437,7 @@ export const IncomeExpensesScreen: React.FC<{
                 type="submit"
                 className="px-4 py-2 bg-teal-700 text-white rounded-lg text-sm font-medium hover:bg-teal-800"
               >
-                ترحيل القيد
+                {willQueueForApproval ? 'إرسال للاعتماد' : 'ترحيل القيد'}
               </button>
             </div>
           </form>
@@ -1060,6 +1545,122 @@ export const IncomeExpensesScreen: React.FC<{
           </form>
         </div>
       )}
+      {/* Reject Pending Expense Modal (EXP-002) */}
+      {rejectingEntry && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmRejectPending}
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4"
+          >
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900">
+                رفض مصروف معلق ({rejectingEntry.reference})
+              </h2>
+              <p className="text-xs text-slate-600 mt-1">
+                {rejectingEntry.description} · {formatEgp(rejectingEntry.amountEgp)}
+              </p>
+            </div>
+            {rejectError && (
+              <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+                {rejectError}
+              </div>
+            )}
+            <label className="block space-y-1 text-xs">
+              <span className="text-slate-600">سبب الرفض (إلزامي — 5 أحرف على الأقل)</span>
+              <input
+                type="text"
+                required
+                value={rejectReason}
+                onChange={(e) => setRejectReason(e.target.value)}
+                placeholder="مثال: يتطلب عرض سعر إضافي قبل الاعتماد"
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+              />
+            </label>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRejectingEntry(null)}
+                className="px-4 py-2 border border-slate-200 rounded-lg text-sm text-slate-700"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-rose-700 text-white rounded-lg text-sm font-medium hover:bg-rose-800"
+              >
+                تأكيد الرفض
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Add/Edit Budget Line Modal (BUD-001) */}
+      {budgetModalOpen && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleSaveBudgetLine}
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4"
+          >
+            <h2 className="font-display text-lg font-bold text-slate-900">
+              {editingBudgetId ? 'تعديل بند ميزانية' : 'إضافة بند ميزانية جديد'} ({budgetYear})
+            </h2>
+            {budgetError && (
+              <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+                {budgetError}
+              </div>
+            )}
+            <div className="space-y-3 text-xs">
+              <label className="block space-y-1">
+                <span className="text-slate-600">فئة المصروف</span>
+                <input
+                  type="text"
+                  required
+                  value={budgetCategory}
+                  onChange={(e) => setBudgetCategory(e.target.value)}
+                  placeholder="مثال: صيانة مصاعد"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-600">المبلغ المخطط السنوي (ج.م)</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  required
+                  value={budgetPlannedInput}
+                  onChange={(e) => setBudgetPlannedInput(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-600">ملاحظات (اختياري)</span>
+                <input
+                  type="text"
+                  value={budgetNotes}
+                  onChange={(e) => setBudgetNotes(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setBudgetModalOpen(false)}
+                className="px-4 py-2 border border-slate-200 rounded-lg text-sm text-slate-700"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-teal-700 text-white rounded-lg text-sm font-medium hover:bg-teal-800"
+              >
+                حفظ البند
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 };
@@ -1068,10 +1669,28 @@ export const PaymentsScreen: React.FC<{
   building: BuildingData;
   onApproveSubmissionDemo: (submissionId: string) => ActionOutcome;
   onRejectSubmissionDemo: (submissionId: string, reason: string) => void;
-}> = ({ building, onApproveSubmissionDemo, onRejectSubmissionDemo }) => {
+  onReverseReceipt: (payload: {
+    receiptId: string;
+    reason: string;
+    date?: string;
+  }) => ActionOutcome;
+}> = ({
+  building,
+  onApproveSubmissionDemo,
+  onRejectSubmissionDemo,
+  onReverseReceipt,
+}) => {
   const [previewReceipt, setPreviewReceipt] = useState<Receipt | null>(null);
   const [tab, setTab] = useState<'submissions' | 'receipts'>('submissions');
   const [actionError, setActionError] = useState<string | null>(null);
+  const [reversingReceipt, setReversingReceipt] = useState<Receipt | null>(null);
+  const [receiptReversalReason, setReceiptReversalReason] = useState('');
+  const [receiptReversalDate, setReceiptReversalDate] = useState(
+    getTodayIsoDate()
+  );
+  const [receiptReversalError, setReceiptReversalError] = useState<string | null>(
+    null
+  );
 
   const pendingCount = building.paymentSubmissions.filter(
     (s) => s.status === 'قيد المراجعة'
@@ -1214,17 +1833,38 @@ export const PaymentsScreen: React.FC<{
                   <th className="py-3 px-4">الوحدة / المالك</th>
                   <th className="py-3 px-4">الطريقة / الحساب</th>
                   <th className="py-3 px-4">المبلغ</th>
-                  <th className="py-3 px-4">معاينة</th>
+                  <th className="py-3 px-4">معاينة / عكس</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {[...building.receipts].reverse().map((r) => {
                   const unit = building.units.find((u) => u.id === r.unitId);
                   const owner = building.people.find((p) => p.id === r.ownerId);
+                  const isReversed = Boolean(r.reversedByReceiptId);
+                  const isReversal = Boolean(r.isReversal);
                   return (
-                    <tr key={r.id} className="hover:bg-slate-50">
+                    <tr
+                      key={r.id}
+                      className={
+                        isReversed
+                          ? 'bg-slate-50/80 text-slate-500'
+                          : isReversal
+                            ? 'bg-rose-50/40'
+                            : 'hover:bg-slate-50'
+                      }
+                    >
                       <td className="py-3 px-4 font-mono-num font-semibold text-slate-900">
-                        {r.receiptNumber}
+                        <div>{r.receiptNumber}</div>
+                        {isReversal && (
+                          <div className="text-[11px] text-rose-700 font-medium">
+                            إيصال عكسي
+                          </div>
+                        )}
+                        {isReversed && (
+                          <div className="text-[11px] text-amber-700 font-medium">
+                            معكوس — مقفل
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 font-mono-num text-xs text-slate-600">
                         {r.issuedAt}
@@ -1234,21 +1874,48 @@ export const PaymentsScreen: React.FC<{
                           {unit?.code ?? r.unitId}
                         </span>{' '}
                         · {owner?.name ?? '—'}
+                        {r.reversalReason && (
+                          <div className="text-[11px] text-slate-500 mt-0.5">
+                            السبب: {r.reversalReason}
+                          </div>
+                        )}
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-600">
                         {r.method} · {building.accountMeta[r.accountId].label}
                       </td>
-                      <td className="py-3 px-4 font-mono-num font-semibold text-emerald-700">
+                      <td
+                        className={`py-3 px-4 font-mono-num font-semibold ${
+                          isReversal ? 'text-rose-700' : 'text-emerald-700'
+                        }`}
+                      >
+                        {isReversal ? '−' : '+'}
                         {formatEgp(r.amountEgp)}
                       </td>
                       <td className="py-3 px-4">
-                        <button
-                          type="button"
-                          onClick={() => setPreviewReceipt(r)}
-                          className="text-xs font-medium text-teal-700 hover:underline"
-                        >
-                          عرض الإيصال
-                        </button>
+                        <div className="flex items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={() => setPreviewReceipt(r)}
+                            className="text-xs font-medium text-teal-700 hover:underline whitespace-nowrap"
+                          >
+                            عرض الإيصال
+                          </button>
+                          {!isReversal && !isReversed && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReversingReceipt(r);
+                                setReceiptReversalReason('');
+                                setReceiptReversalDate(getTodayIsoDate());
+                                setReceiptReversalError(null);
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-amber-800 hover:underline whitespace-nowrap"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>عكس إيصال (تجريبي)</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1256,6 +1923,83 @@ export const PaymentsScreen: React.FC<{
               </tbody>
             </table>
           </div>
+        </div>
+      )}
+
+      {reversingReceipt && (
+        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              setReceiptReversalError(null);
+              const out = onReverseReceipt({
+                receiptId: reversingReceipt.id,
+                reason: receiptReversalReason.trim(),
+                date: receiptReversalDate,
+              });
+              if (!out.ok) {
+                setReceiptReversalError(out.error ?? 'تعذر عكس الإيصال.');
+                return;
+              }
+              setReversingReceipt(null);
+            }}
+            className="bg-white border border-slate-200 rounded-xl max-w-md w-full p-6 space-y-4"
+          >
+            <div>
+              <div className="text-[11px] font-semibold text-amber-800">
+                DEMO / NON-PRODUCTION RECEIPT REVERSAL (RCP-003)
+              </div>
+              <h2 className="font-display text-lg font-bold text-slate-900 mt-0.5">
+                عكس إيصال سداد ({reversingReceipt.receiptNumber})
+              </h2>
+              <p className="text-xs text-slate-600 mt-1">
+                سيبقى الإيصال الأصلي ({formatEgp(reversingReceipt.amountEgp)}) محفوظاً دون إعادة استخدام رقمه التسلسلي، وسيتم إعادة فتح المطالبات المتأثرة.
+              </p>
+            </div>
+            {receiptReversalError && (
+              <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+                {receiptReversalError}
+              </div>
+            )}
+            <div className="space-y-3 text-xs">
+              <label className="block space-y-1">
+                <span className="text-slate-600">سبب العكس (إلزامي — 5 أحرف على الأقل)</span>
+                <input
+                  type="text"
+                  required
+                  value={receiptReversalReason}
+                  onChange={(e) => setReceiptReversalReason(e.target.value)}
+                  placeholder="مثال: تحويل بنكي مرتجع أو تكرار إدخال إيصال"
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="text-slate-600">تاريخ العكس</span>
+                <input
+                  type="date"
+                  required
+                  value={receiptReversalDate}
+                  onChange={(e) => setReceiptReversalDate(e.target.value)}
+                  className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
+                />
+              </label>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReversingReceipt(null)}
+                className="px-4 py-2 border border-slate-200 rounded-lg text-sm text-slate-700"
+              >
+                إلغاء
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 bg-amber-700 text-white rounded-lg text-sm font-medium hover:bg-amber-800"
+              >
+                تأكيد عكس الإيصال
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

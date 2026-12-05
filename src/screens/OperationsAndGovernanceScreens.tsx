@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Plus, Printer } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Download, FileSpreadsheet, Plus, Printer } from 'lucide-react';
 import type {
   AllocationMethod,
   BankOverdraftPolicy,
@@ -9,13 +9,25 @@ import type {
   Invitation,
   MaintenanceTicket,
 } from '../types';
+import type { ActionOutcome } from '../App';
 import {
   allocationMethodLabel,
+  computeBudgetVariance,
   computeBuildingSummary,
   formatEgp,
-  getTodayIsoDate,
+  formatMinorEgp,
   formatPct,
+  getTodayIsoDate,
+  minorToEgp,
 } from '../utils/calculations';
+import {
+  buildBudgetVarianceCsv,
+  buildExpensesCsv,
+  buildFinancialSummaryCsv,
+  buildFinancialWorkbookExcelXml,
+  buildUnitReceivablesCsv,
+  triggerFileDownload,
+} from '../utils/exporters';
 import { QrVisual } from '../components/QrVisual';
 
 export const MaintenanceScreen: React.FC<{
@@ -549,10 +561,13 @@ export const ReportsCenterScreen: React.FC<{
   building: BuildingData;
 }> = ({ building }) => {
   const [previewDoc, setPreviewDoc] = useState<
-    'liquidity' | 'arrears' | 'expenses' | null
+    'liquidity' | 'arrears' | 'expenses' | 'budget' | null
   >(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
 
   const summary = computeBuildingSummary(building);
+  const currentYear = getTodayIsoDate().slice(0, 4);
+  const budget = computeBudgetVariance(building, currentYear);
 
   const docs = [
     {
@@ -560,33 +575,110 @@ export const ReportsCenterScreen: React.FC<{
       title: 'ملخص الموقف المالي والسيولة الختامية',
       desc: 'تقرير شامل بأرصدة الصندوق والبنك والاحتياطي وإجمالي المتحصلات.',
       metric: formatEgp(summary.totalLiquidity),
+      onCsv: () => {
+        triggerFileDownload(
+          `${building.id}-financial-summary.csv`,
+          buildFinancialSummaryCsv(building),
+          'text/csv;charset=utf-8'
+        );
+        setExportNotice('تم تنزيل ملف ملخص الموقف المالي بصيغة CSV (UTF-8 BOM).');
+      },
     },
     {
       id: 'arrears' as const,
       title: 'بيان متأخرات الوحدات ونسبة التحصيل',
       desc: 'ملخص التحصيل مقابل المطالبات وقائمة الوحدات ذات الرصيد المستحق.',
       metric: `نسبة التحصيل ${formatPct(summary.collectionRatePct)}`,
+      onCsv: () => {
+        triggerFileDownload(
+          `${building.id}-unit-receivables.csv`,
+          buildUnitReceivablesCsv(building),
+          'text/csv;charset=utf-8'
+        );
+        setExportNotice('تم تنزيل بيان ذمم ومتأخرات الوحدات بصيغة CSV (UTF-8 BOM).');
+      },
     },
     {
       id: 'expenses' as const,
       title: 'تقرير المصروفات والإيرادات التشغيلية',
       desc: 'بيان تفصيلي بجميع بنود الصرف الإدارية والصيانة والعقود الدورية.',
       metric: formatEgp(summary.totalExpenses),
+      onCsv: () => {
+        triggerFileDownload(
+          `${building.id}-expenses-income.csv`,
+          buildExpensesCsv(building),
+          'text/csv;charset=utf-8'
+        );
+        setExportNotice('تم تنزيل سجل المصروفات والإيرادات بصيغة CSV (UTF-8 BOM).');
+      },
+    },
+    {
+      id: 'budget' as const,
+      title: `تقرير الميزانية مقابل الفعلي (${budget.fiscalYear})`,
+      desc: 'مقارنة الميزانية المخططة مع المصروفات المرحّلة فعلياً وتنبيهات التجاوز.',
+      metric: `نسبة التنفيذ ${formatPct(budget.utilizationPct)} · ${budget.overrunCount} تجاوز`,
+      onCsv: () => {
+        triggerFileDownload(
+          `${building.id}-budget-variance-${currentYear}.csv`,
+          buildBudgetVarianceCsv(building, currentYear),
+          'text/csv;charset=utf-8'
+        );
+        setExportNotice('تم تنزيل تقرير الميزانية مقابل الفعلي بصيغة CSV (UTF-8 BOM).');
+      },
     },
   ];
 
+  const handleDownloadExcelWorkbook = () => {
+    const xml = buildFinancialWorkbookExcelXml(building, currentYear);
+    triggerFileDownload(
+      `${building.id}-financial-pack-${currentYear}.xls`,
+      xml,
+      'application/vnd.ms-excel;charset=utf-8'
+    );
+    setExportNotice(
+      'تم تنزيل ملف Excel متعدد الأوراق (.xls) يحتوي على 4 أوراق عربية RTL مطابقة للأرصدة الحالية.'
+    );
+  };
+
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
-          التقارير ومركز المستندات
-        </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          معاينة وطباعة تقارير العقار المحسوبة مباشرة من البيانات الحالية في الذاكرة.
-        </p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900">
+            التقارير ومركز المستندات والتصدير
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            معاينة وطباعة وتصدير تقارير العقار فعلياً إلى ملفات CSV و Excel (.xls) بدقة القرش من البيانات الحالية في الذاكرة (DEMO).
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={handleDownloadExcelWorkbook}
+          className="inline-flex items-center gap-2 px-4 py-2 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 whitespace-nowrap shrink-0"
+        >
+          <FileSpreadsheet className="w-4 h-4" />
+          <span>تصدير حزمة Excel الشاملة (4 أوراق .xls)</span>
+        </button>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      {exportNotice && (
+        <div className="px-4 py-3 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900 flex items-center justify-between gap-3">
+          <span>{exportNotice}</span>
+          <button
+            type="button"
+            onClick={() => setExportNotice(null)}
+            className="font-semibold text-emerald-800 hover:underline shrink-0"
+          >
+            إخفاء
+          </button>
+        </div>
+      )}
+
+      <div className="px-4 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600">
+        ملاحظة شفافية: التصدير الفعلي لملفات <strong>CSV (UTF-8 BOM)</strong> و<strong>Excel (.xls)</strong> مفعّل ويعمل محلياً بدقة الوحدات الفرعية؛ بينما توليد ملفات <strong>PDF عربية مستقلة</strong> مؤجل للمرحلة الخادمية (يمكن استخدام طباعة المتصفح من المعاينة).
+      </div>
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {docs.map((doc) => (
           <div
             key={doc.id}
@@ -601,13 +693,23 @@ export const ReportsCenterScreen: React.FC<{
               </h2>
               <p className="text-xs text-slate-600 leading-relaxed">{doc.desc}</p>
             </div>
-            <button
-              type="button"
-              onClick={() => setPreviewDoc(doc.id)}
-              className="w-full py-2 px-3 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800"
-            >
-              معاينة المستند
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPreviewDoc(doc.id)}
+                className="flex-1 py-2 px-3 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800"
+              >
+                معاينة المستند
+              </button>
+              <button
+                type="button"
+                onClick={doc.onCsv}
+                className="inline-flex items-center gap-1.5 py-2 px-3 border border-teal-600 bg-teal-50 text-teal-900 text-xs font-semibold rounded-lg hover:bg-teal-100 whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>CSV</span>
+              </button>
+            </div>
           </div>
         ))}
       </div>
@@ -705,6 +807,11 @@ export const ReportsCenterScreen: React.FC<{
                       </div>
                       <div className="text-slate-500">
                         {e.date} · {e.category} · {e.type}
+                        {e.status === 'pending_approval'
+                          ? ' · بانتظار الاعتماد'
+                          : e.status === 'rejected'
+                            ? ' · مرفوض'
+                            : ''}
                       </div>
                     </div>
                     <div className="font-mono-num font-semibold shrink-0">
@@ -712,6 +819,65 @@ export const ReportsCenterScreen: React.FC<{
                     </div>
                   </div>
                 ))}
+              </div>
+            )}
+
+            {previewDoc === 'budget' && (
+              <div className="space-y-3 text-xs">
+                <div className="grid grid-cols-3 gap-2 p-3 bg-slate-50 rounded-lg">
+                  <div>
+                    <div className="text-slate-500">المخطط ({budget.fiscalYear})</div>
+                    <div className="font-mono-num font-bold text-slate-900 mt-0.5">
+                      {formatMinorEgp(budget.totalPlannedMinor)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">الفعلي المرحّل</div>
+                    <div className="font-mono-num font-bold text-teal-800 mt-0.5">
+                      {formatMinorEgp(budget.totalActualMinor)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">الانحراف (المتبقي)</div>
+                    <div
+                      className={`font-mono-num font-bold mt-0.5 ${
+                        budget.totalVarianceMinor < 0
+                          ? 'text-rose-700'
+                          : 'text-emerald-700'
+                      }`}
+                    >
+                      {formatMinorEgp(budget.totalVarianceMinor)}
+                    </div>
+                  </div>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {budget.rows.map((r) => (
+                    <div key={r.category} className="py-2 flex items-center justify-between gap-3">
+                      <div>
+                        <div className="font-semibold text-slate-900">{r.category}</div>
+                        <div className="text-slate-500">
+                          مخطط {formatMinorEgp(r.plannedMinor)} · فعلي {formatMinorEgp(r.actualMinor)}
+                        </div>
+                      </div>
+                      <div className="text-left font-mono-num">
+                        <div
+                          className={
+                            r.status === 'overrun' || r.status === 'unbudgeted'
+                              ? 'text-rose-700 font-bold'
+                              : r.status === 'warning'
+                                ? 'text-amber-700 font-semibold'
+                                : 'text-emerald-700 font-semibold'
+                          }
+                        >
+                          {formatMinorEgp(r.varianceMinor)}
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {r.utilizationPct.toFixed(1)}%
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -735,6 +901,11 @@ export const SettingsMembershipScreen: React.FC<{
   building: BuildingData;
   onChangeDefaultMethod: (method: AllocationMethod) => void;
   onChangeBankOverdraftPolicy: (policy: BankOverdraftPolicy) => void;
+  onUpdateExpenseApprovalPolicy: (payload: {
+    enabled: boolean;
+    dualControlThresholdInput: number | string;
+  }) => ActionOutcome;
+  onChangeAutoApplyAdvanceCredits: (enabled: boolean) => void;
   onToggleMemberStatus: (memberId: string) => void;
   onChangeMemberRole: (
     memberId: string,
@@ -744,9 +915,52 @@ export const SettingsMembershipScreen: React.FC<{
   building,
   onChangeDefaultMethod,
   onChangeBankOverdraftPolicy,
+  onUpdateExpenseApprovalPolicy,
+  onChangeAutoApplyAdvanceCredits,
   onToggleMemberStatus,
   onChangeMemberRole,
 }) => {
+  const [approvalEnabled, setApprovalEnabled] = useState(
+    building.expenseApprovalPolicy?.enabled ?? true
+  );
+  const [thresholdInput, setThresholdInput] = useState(
+    String(
+      minorToEgp(building.expenseApprovalPolicy?.dualControlThresholdMinor ?? 500000)
+    )
+  );
+  const [policyMsg, setPolicyMsg] = useState<string | null>(null);
+  const [policyError, setPolicyError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setApprovalEnabled(building.expenseApprovalPolicy?.enabled ?? true);
+    setThresholdInput(
+      String(
+        minorToEgp(building.expenseApprovalPolicy?.dualControlThresholdMinor ?? 500000)
+      )
+    );
+    setPolicyMsg(null);
+    setPolicyError(null);
+  }, [
+    building.id,
+    building.expenseApprovalPolicy?.enabled,
+    building.expenseApprovalPolicy?.dualControlThresholdMinor,
+  ]);
+
+  const handleSaveApprovalPolicy = (e: React.FormEvent) => {
+    e.preventDefault();
+    setPolicyError(null);
+    setPolicyMsg(null);
+    const outcome = onUpdateExpenseApprovalPolicy({
+      enabled: approvalEnabled,
+      dualControlThresholdInput: thresholdInput,
+    });
+    if (!outcome.ok) {
+      setPolicyError(outcome.error ?? 'تعذر حفظ سياسة الاعتماد.');
+      return;
+    }
+    setPolicyMsg('تم تحديث سياسة اعتماد المصروفات والرقابة المزدوجة (DEMO).');
+  };
+
   return (
     <div className="space-y-6">
       <div>
@@ -754,7 +968,7 @@ export const SettingsMembershipScreen: React.FC<{
           الإعدادات وإدارة العضوية
         </h1>
         <p className="text-sm text-slate-600 mt-1">
-          ضبط طريقة توزيع المصروفات الافتراضية وأدوار أعضاء الاتحاد داخل العقار.
+          ضبط السياسات المالية (التوزيع، السحب على المكشوف، الرقابة المزدوجة، والدفعات المقدمة) وأدوار أعضاء الاتحاد.
         </p>
       </div>
 
@@ -821,6 +1035,88 @@ export const SettingsMembershipScreen: React.FC<{
             </div>
           </button>
         </div>
+      </div>
+
+      {/* EXP-002: Dual-Control Expense Approval Policy */}
+      <form
+        onSubmit={handleSaveApprovalPolicy}
+        className="bg-white border border-slate-200 rounded-xl p-5 space-y-4"
+      >
+        <div>
+          <h2 className="font-display text-base font-bold text-slate-900">
+            سياسة اعتماد المصروفات والرقابة المزدوجة (EXP-002)
+          </h2>
+          <p className="text-xs text-slate-500 mt-1">
+            المصروفات التي تتجاوز الحد المحدد (أو المقدّمة من عضو مجلس إدارة) تدخل حالة «بانتظار الاعتماد» بدون أثر على الأرصدة لحين اعتمادها من دور مخوّل آخر (رئيس الاتحاد / أمين الصندوق).
+          </p>
+        </div>
+
+        {policyError && (
+          <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+            {policyError}
+          </div>
+        )}
+        {policyMsg && (
+          <div className="px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-lg text-xs text-emerald-800">
+            {policyMsg}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-end gap-4 text-xs">
+          <label className="flex items-center gap-2 text-slate-800 font-medium py-2">
+            <input
+              type="checkbox"
+              checked={approvalEnabled}
+              onChange={(e) => setApprovalEnabled(e.target.checked)}
+            />
+            <span>تفعيل مسار اعتماد المصروفات والرقابة المزدوجة</span>
+          </label>
+
+          <label className="space-y-1">
+            <span className="text-slate-600 block">
+              حد الاعتماد المزدوج (ج.م)
+            </span>
+            <input
+              type="number"
+              step="0.01"
+              value={thresholdInput}
+              onChange={(e) => setThresholdInput(e.target.value)}
+              className="w-40 px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
+            />
+          </label>
+
+          <button
+            type="submit"
+            className="px-4 py-2 bg-teal-700 text-white rounded-lg text-xs font-semibold hover:bg-teal-800"
+          >
+            حفظ سياسة الاعتماد
+          </button>
+        </div>
+      </form>
+
+      {/* RCP-003: Advance Credit (2100) Auto-Apply Policy */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h2 className="font-display text-base font-bold text-slate-900">
+            التطبيق التلقائي للدفعات المقدمة — حساب 2100 (RCP-003)
+          </h2>
+          <p className="text-xs text-slate-500 mt-1">
+            عند إصدار مطالبة جديدة لوحدة لديها رصيد دائن مقدم، يتم خصم الرصيد المقدم تلقائياً لتسوية المطالبة الجديدة (FIFO).
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() =>
+            onChangeAutoApplyAdvanceCredits(!building.autoApplyAdvanceCredits)
+          }
+          className={`px-4 py-2 rounded-lg text-xs font-semibold border transition-colors ${
+            building.autoApplyAdvanceCredits
+              ? 'border-teal-600 bg-teal-50 text-teal-900'
+              : 'border-slate-200 bg-slate-50 text-slate-600'
+          }`}
+        >
+          {building.autoApplyAdvanceCredits ? 'مفعّل تلقائياً' : 'معطّل (يدوي)'}
+        </button>
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">

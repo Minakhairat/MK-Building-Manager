@@ -6,6 +6,7 @@ import {
   addUnitToBuilding,
   applyAssessmentRun,
   approvePaymentSubmission,
+  approvePendingExpense,
   attemptEditPostedIncomeExpense,
   generateAssessmentRunId,
   postIncomeExpenseEntry,
@@ -922,15 +923,25 @@ recordTest(
     });
     const sAfter = revInc.ok ? computeBuildingSummary(revInc.building) : null;
 
-    // Spend almost all cash after posting 2000, then try reversing 2000 -> must block!
-    const spend = postIncomeExpenseEntry(inc.building, {
+    // Spend almost all cash after posting 2000 (approve above-threshold expense via dual-control), then try reversing 2000 -> must block!
+    const spendQueued = postIncomeExpenseEntry(inc.building, {
       type: 'مصروف',
       category: 'صيانة',
       description: 'صرف شبه كامل للخزينة',
-      amountInput: '23000', // cash is 23,750 -> remaining 750 < 2000
+      amountInput: '23000', // cash is 23,750 -> remaining 750 < 2000 after dual-control approval
       date: '2026-12-05',
       accountId: 'cash',
+      actorRole: 'أمين الصندوق',
     });
+    const spend = spendQueued.ok
+      ? spendQueued.data.status === 'pending_approval'
+        ? approvePendingExpense(spendQueued.building, {
+            entryId: spendQueued.data.id,
+            approverRole: 'رئيس اتحاد الملاك',
+            approvedDate: '2026-12-05',
+          })
+        : spendQueued
+      : spendQueued;
     const revBlocked = spend.ok
       ? reverseIncomeExpenseEntry(spend.building, {
           originalEntryId: inc.data.id,

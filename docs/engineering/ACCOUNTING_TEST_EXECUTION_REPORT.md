@@ -205,5 +205,55 @@ Phase B.1 updated only the three Phase B Markdown evidence files to reconcile:
 - **Build & Lint Verification:** Verified via `compile_applet` (Vite production build) and `lint_applet` (`tsc --noEmit`), followed by dev server restart for live port-3000 preview.
 - **Promotion Gate Status:** **`PROMOTED & VERIFIED (DEMO-ONLY in /app/applet/)`**.
 
+---
+
+## 8. Phase D — Remaining DEMO Accounting Capabilities Execution & Verification Report (2026-12-05)
+
+**Execution Date:** 2026-12-05  
+**Target Workspace:** `/app/applet/` (authorized by user reply `كمل المرحلة اللي بعدها` following Phase C promotion)  
+**Scope Boundary:** **DEMO / NON-PRODUCTION ONLY** — client-side React + TypeScript accounting engine & UI. Zero Firebase, Google Cloud, IAM, billing, or live production operations performed.  
+**Execution Harnesses:**
+- Phase C Regression Suite: `npx tsx tests/phase_c_regression.test.ts` -> **`26 / 26 PASS` (`0 FAIL`)**
+- Phase D Capabilities Suite: `npx tsx tests/phase_d_accounting.test.ts` -> **`20 / 20 PASS` (`0 FAIL`)**
+- **Combined Automated Suite:** **`46 / 46 PASS` (`0 FAIL`)**
+- **Raw Evidence Artifact:** `/tmp/mk-accounting-phase-d/phase_d_raw_evidence.json` (SHA-256: `4574dc83207523611ffc050b78038daf57492d0956b14db6f82396ede9dd87fc`)
+
+### 8.1 Phase D Build, Lint & Test Verification Table
+
+| Verification Gate | Command / Tool | Result | Evidence |
+|---|---|---|---|
+| **Phase C Regression Suite** | `npx tsx tests/phase_c_regression.test.ts` | **`PASS` (`26/26`, `0 FAIL`)** | Zero regression on all 12 Phase C defects (`EXP-004B` updated to dual-control approve `23,000 EGP` cash expense prior to testing `REVERSAL_OVERDRAFT_BLOCKED`) |
+| **Phase D Capabilities Suite** | `npx tsx tests/phase_d_accounting.test.ts` | **`PASS` (`20/20`, `0 FAIL`)** | `EXP-002` (`7/7`), `BUD-001` (`4/4`), `RCP-003` (`6/6`), `RPT-003A` (`3/3`) — raw JSON at `/tmp/mk-accounting-phase-d/phase_d_raw_evidence.json` |
+| **TypeScript Type-Check (`lint_applet`)** | `tsc --noEmit` | **`PASS` (0 errors)** | Clean compile across `src/` and `tests/` |
+| **Vite Production Build (`compile_applet`)** | `npm run build` / Vite build | **`PASS`** | Production bundle built cleanly; dev server restarted (`restart_dev_server`) |
+| **Cloud / Firebase Isolation Check** | Static & tool execution audit | **`PASS`** | Zero Firebase/GCP SDK calls, zero cloud provisioning, zero live deployments |
+
+### 8.2 Phase D Modified & Created Files with SHA-256 Integrity Hashes
+
+| File Path | Role in Phase D | SHA-256 |
+|---|---|---|
+| `src/types.ts` | Added `ExpenseApprovalPolicyConfig`, `BudgetLine`, `PaymentAllocationRecord`; extended `Receipt`, `ExpenseIncomeEntry`, `DemoAuditEvent`, and `BuildingData` | `d0a210d91ab9b1aac23ef512f6b7dbbdbaedc91ba81d6c467f8bf0908f68fcae` |
+| `src/data/mockBuildings.ts` | Seeded `expenseApprovalPolicy`, `autoApplyAdvanceCredits`, `paymentAllocations`, and `2026` `budgetLines` for Building 1 (`5` lines = `41,500 EGP`) & Building 2 (`2` lines); original seeded balances unchanged | `38fa8419ec562285019d54556a21a5ed6d1cb1eb79816200d1cb9b2cda05e6be` |
+| `src/utils/calculations.ts` | Added `isPostedIncomeExpense`, pending/rejected exclusion, `receipt.isReversal` netting, `pendingExpenseApprovalsCount`, `computeUnitChargeLedger` (FIFO + legacy pool isolation), and `computeBudgetVariance` | `e133c1a2499696a9fdc491cd6af730cb026c0935dd5e14b5e480e677469d0610` |
+| `src/utils/accountingEngine.ts` | Added `EXP-002` dual-control queueing/approval/rejection/policy, `BUD-001` budget CRUD, `RCP-003` FIFO charge allocations, `AdvanceCredit (2100)` auto-apply toggle, and immutable `reverseReceipt` with legacy-pool-aware advance-credit cascade | `8a7041efb273cc928a54d72b9009e39304a27cfd0fa8c588819f53d267f4baf3` |
+| `src/utils/exporters.ts` | New exporter module: `escapeCsvCell` (RFC-4180 + formula-injection neutralization), 6 UTF-8 BOM CSV builders, 4-sheet Arabic RTL Excel SpreadsheetML `.xls` XML workbook builder, and browser `triggerFileDownload` | `15545260d463f209748805a6018b917ac00ed24fdfd2ad9686ddacf73acb5be2` |
+| `src/components/Charts.tsx` | Excluded `pending_approval` & `rejected` expenses and netted reversals in minor units in `ExpenseBreakdownChart` | `76411463b98bdcc5197cee4ec5ff11528a68f7b8b6a5da37532bc81075c62a90` |
+| `src/App.tsx` | Added Phase D defaults to new DEMO buildings and wired all 7 Phase D mutation handlers to screens | `fffd5b9dc42ae3ebca1091f30b52eae17f9c31251ffd5922b87825f86992c4e1` |
+| `src/screens/AssessmentsAndTransactionsScreens.tsx` | Added `IncomeExpensesScreen` 3-tab workflow (`السجل المالي` / `بانتظار الاعتماد` / `الميزانية مقابل الفعلي`), approve/reject & budget modals, and `PaymentsScreen` immutable **"عكس إيصال (تجريبي)"** modal | `4aa38548ed9f5b00a7d441b2cdfa8a70d1e38289088a1dd57a23cbc5ac05c267` |
+| `src/screens/FinancialAccountsAndStatementsScreens.tsx` | Reversal-aware account & statement ledgers, per-charge FIFO status table in `UnitStatementScreen`, and downloadable CSV buttons | `6bf616890116d07132f229e2f1bfdf95ca41824ae18eeb092f52148deeb18bb6` |
+| `src/screens/OperationsAndGovernanceScreens.tsx` | Budget vs Actual report card/preview, real Excel (`.xls`) & CSV download buttons in `ReportsCenterScreen` (with honest deferred-PDF notice), and Dual-Control / Auto-Apply Advance Credits controls in `SettingsMembershipScreen` | `9af1809037423b4963d1edefef6a240c22042169d0b7887123e0308e4215011d` |
+| `src/screens/DashboardScreen.tsx` | Surfaced live pending expense approvals badge/shortcut when `pendingExpenseApprovalsCount > 0` | `5d729eedfde225fffd3e381a712249fd34e36390c6b101564126636c4c5db7b8` |
+| `tests/phase_c_regression.test.ts` | Phase C regression suite (`26/26 PASS`), aligned `EXP-004B` with dual-control expense approval | `1961d9b270411fc8f3f28e58c0512bbda64a78a020b6659daa9e018cf298670d` |
+| `tests/phase_d_accounting.test.ts` | New 20-case automated verification suite covering `EXP-002`, `BUD-001`, `RCP-003`, and `RPT-003A` (`20/20 PASS`) | `275cf602ccf5e664f4519ae5aafe6e57ab6539c5fb21ce332d01310cfb16ad6d` |
+| `/tmp/mk-accounting-phase-d/phase_d_raw_evidence.json` | Executed Phase D raw JSON evidence (`20/20 PASS, 0 FAIL`; note `/tmp/` is container-ephemeral) | `4574dc83207523611ffc050b78038daf57492d0956b14db6f82396ede9dd87fc` |
+
+### 8.3 Remaining Limitations, Unverified Items & Phase D Exit-Gate Decision
+
+- **Remaining `BLOCKED` (`1`):** `RPT-003B` — Standalone binary Arabic `.pdf` export (requires dedicated PDF font-shaping/rendering pipeline; browser `window.print()` is never treated as proof of binary PDF generation).
+- **Remaining `NOT RUN` (`1`):** `RPT-002` — Physical desktop/mobile browser print rendering cannot be verified in a headless container.
+- **Remaining `NOT APPLICABLE` (`1`):** `PROD-001` — Real Firebase Authentication, Firestore Security Rules, server-authoritative Cloud Functions v2, multi-user concurrency locking, and persistent multi-tenant cloud storage are outside DEMO scope and require explicit owner authorization before any cloud provisioning begins.
+- **Phase D Exit-Gate Decision:** **`PASS (DEMO-ONLY in /app/applet/)`** — `31/31` feasible DEMO accounting matrix tests `PASS`, `46/46` automated test assertions `PASS`, `0` TypeScript errors, Vite build green, zero regressions on Phase C, and zero unauthorized cloud/production actions.
+
+
 
 

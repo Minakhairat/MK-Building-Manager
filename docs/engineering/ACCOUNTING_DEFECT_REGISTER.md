@@ -216,5 +216,36 @@
   - `DEF-ACC-001` through `DEF-ACC-012` are now **`FIXED & VERIFIED (DEMO-ONLY — Promoted in /app/applet/)`**.
   - Scope boundary unchanged: DEMO / NON-PRODUCTION only; zero cloud/Firebase/production actions performed.
 
+---
+
+## 7. Phase D — Capability Closure & Defects Caught During Verification (2026-12-05)
+
+**Scope:** DEMO-only implementation and verification of the 4 remaining DEMO accounting capabilities (`EXP-002`, `BUD-001`, `RCP-003`, `RPT-003A`) inside `/app/applet/` (zero Firebase/GCP/cloud actions).  
+**Verification Evidence:** `tests/phase_c_regression.test.ts` (**`26/26 PASS`**) + `tests/phase_d_accounting.test.ts` (**`20/20 PASS`**) = **`46/46 PASS, 0 FAIL`**; raw evidence at `/tmp/mk-accounting-phase-d/phase_d_raw_evidence.json` (SHA-256: `4574dc83207523611ffc050b78038daf57492d0956b14db6f82396ede9dd87fc`).
+
+### 7.1 Previously `BLOCKED` Capabilities Closure Status
+
+| Capability ID | Description | Phase C Status | Phase D Status (DEMO-Only) | Verification Tests |
+|---|---|---|---|---|
+| `EXP-002` | Expense Approval & Dual-Control Workflow (`pending_approval` -> `posted_paid` / `rejected`) | `BLOCKED` | **IMPLEMENTED & VERIFIED (DEMO-ONLY)** | `EXP-002A` .. `EXP-002G` (`7/7 PASS`) |
+| `BUD-001` | Budget Planning CRUD & Planned-vs-Actual Variance Engine | `BLOCKED` | **IMPLEMENTED & VERIFIED (DEMO-ONLY)** | `BUD-001A` .. `BUD-001D` (`4/4 PASS`) |
+| `RCP-003` | Per-Charge FIFO `PaymentAllocation`, `AdvanceCredit (2100)` Auto-Apply Toggle & Immutable `reverseReceipt` | `BLOCKED` | **IMPLEMENTED & VERIFIED (DEMO-ONLY)** | `RCP-003A` .. `RCP-003F` (`6/6 PASS`) |
+| `RPT-003A` | Real Downloadable UTF-8 BOM CSV & 4-Sheet Arabic RTL Excel SpreadsheetML (`.xls`) Export | `BLOCKED` | **IMPLEMENTED & VERIFIED (DEMO-ONLY)** | `RPT-003A-CSV`, `RPT-003A-INJECTION`, `RPT-003A-EXCEL` (`3/3 PASS`) |
+| `RPT-003B` | Standalone Binary Arabic `.pdf` Export (outside `window.print()`) | `BLOCKED` | **`BLOCKED` (Honest Deferral)** | Not implemented; never marked `PASS` |
+| `RPT-002` | Physical Browser Print Rendering | `NOT RUN` | **`NOT RUN`** | Headless container limitation |
+| `PROD-001` | Backend Concurrency, Firestore Rules, Real Auth & Cloud Persistence | `NOT APPLICABLE` | **`NOT APPLICABLE`** | Out of DEMO scope; requires owner authorization |
+
+### 7.2 Implementation Defects Caught & Fixed During Phase D Verification (Before Exit Gate)
+
+In accordance with evidence-driven engineering integrity, the following 4 implementation defects were detected during Phase D automated testing and code review, fixed immediately, and re-verified to **`46/46 PASS`** + `0` TypeScript errors:
+
+| Internal Catch ID | Area | Defect Caught During Phase D Testing | Root Fix Applied & Re-Verified |
+|---|---|---|---|
+| `PHD-CATCH-001` | `src/utils/accountingEngine.ts` (`RCP-003F`) | `reverseReceipt` compared only explicit `paymentAllocations` against post-reversal unit net paid (`unitNetPaidAfter`), ignoring `legacyPoolMinor` already absorbed by seeded legacy receipts — leaving excess `advance_credit` allocations un-cascaded on units with mixed legacy + new receipts. | Updated `reverseReceipt` to evaluate `computeUnitChargeLedger(tempBuilding, original.unitId).totalAllocatedMinor - unitNetPaidAfter` and cascade excess `advance_credit` allocations LIFO until `totalAllocatedMinor <= unitNetPaidAfter`. Re-verified in `RCP-003F` (`PASS`: `remMinor=245000 === finDueMinor=245000`). |
+| `PHD-CATCH-002` | `src/utils/exporters.ts` (`RPT-003A-INJECTION`) | `escapeCsvCell(-1200.5)` treated a JavaScript `number` without explicit `isNumeric = true` as a text formula starting with `-` and prefixed `'`. | Updated `escapeCsvCell` with `const treatAsNumeric = isNumeric \|\| typeof value === 'number'` so negative JS numbers export cleanly (`-1200.5`) while formula-prefixed text strings (`=`, `+`, `-`, `@`) are strictly neutralized and RFC-4180 quoted. Re-verified in `RPT-003A-INJECTION` (`PASS`). |
+| `PHD-CATCH-003` | `src/utils/exporters.ts` (`RPT-003A-EXCEL`) | Sheet 4 (`الميزانية مقابل الفعلي`) of the Excel SpreadsheetML `.xls` workbook omitted the `الإجمالي` summary row (`41500.00` planned / `34700.00` actual / `6800.00` variance). | Added the reconciled `الإجمالي` totals row to Sheet 4. Re-verified in `RPT-003A-EXCEL` (`PASS`). |
+| `PHD-CATCH-004` | `FinancialAccountsAndStatementsScreens.tsx` & `OperationsAndGovernanceScreens.tsx` | 7 UI download button handlers invoked `triggerFileDownload(content, filename, mimeType)` with swapped `filename`/`content` arguments relative to `triggerFileDownload(filename, content, mimeType)`. | Corrected all 7 UI call sites to `(filename, content, mimeType)` and verified clean TypeScript + Vite build (`tsc --noEmit` = `0` errors). |
+
+
 
 

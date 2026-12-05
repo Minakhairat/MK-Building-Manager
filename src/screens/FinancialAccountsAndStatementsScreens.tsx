@@ -1,12 +1,18 @@
 import React, { useState } from 'react';
-import { Printer } from 'lucide-react';
+import { Download, Printer } from 'lucide-react';
 import type { BuildingData, FinancialAccountId } from '../types';
 import {
   computeAccountDetails,
   computeOwnerConsolidated,
+  computeUnitChargeLedger,
   computeUnitFinancials,
   formatEgp,
 } from '../utils/calculations';
+import {
+  buildOwnerStatementCsv,
+  buildUnitStatementCsv,
+  triggerFileDownload,
+} from '../utils/exporters';
 
 const ACCOUNT_IDS: FinancialAccountId[] = ['cash', 'bank', 'reserve'];
 
@@ -182,9 +188,11 @@ export const OwnerStatementScreen: React.FC<{
         date: r.issuedAt,
         unitCode:
           building.units.find((u) => u.id === r.unitId)?.code ?? r.unitId,
-        description: `إيصال سداد رقم ${r.receiptNumber} (${r.method})`,
-        debit: 0,
-        credit: r.amountEgp,
+        description: r.isReversal
+          ? `عكس إيصال سداد ${r.receiptNumber} (${r.reversalReason ?? r.method})`
+          : `إيصال سداد رقم ${r.receiptNumber} (${r.method})`,
+        debit: r.isReversal ? r.amountEgp : 0,
+        credit: r.isReversal ? 0 : r.amountEgp,
       })),
   ].sort((a, b) => a.date.localeCompare(b.date));
 
@@ -223,6 +231,23 @@ export const OwnerStatementScreen: React.FC<{
               );
             })}
           </select>
+          {consolidated && (
+            <button
+              type="button"
+              onClick={() => {
+                const csv = buildOwnerStatementCsv(building, consolidated.owner.id);
+                triggerFileDownload(
+                  `owner-statement-${consolidated.owner.id}.csv`,
+                  csv,
+                  'text/csv;charset=utf-8'
+                );
+              }}
+              className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-teal-600 bg-teal-50 rounded-lg text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap shrink-0"
+            >
+              <Download className="w-4 h-4" />
+              <span>تصدير CSV</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => window.print()}
@@ -392,6 +417,9 @@ export const UnitStatementScreen: React.FC<{
   const summary = currentUnitId
     ? computeUnitFinancials(building, currentUnitId)
     : null;
+  const chargeLedger = currentUnitId
+    ? computeUnitChargeLedger(building, currentUnitId)
+    : null;
 
   const ledger = summary
     ? [
@@ -411,9 +439,11 @@ export const UnitStatementScreen: React.FC<{
             id: `rcp-${r.id}`,
             date: r.issuedAt,
             period: r.period,
-            description: `إيصال رقم ${r.receiptNumber} (${r.method})`,
-            debit: 0,
-            credit: r.amountEgp,
+            description: r.isReversal
+              ? `عكس إيصال ${r.receiptNumber} (${r.reversalReason ?? r.method})`
+              : `إيصال رقم ${r.receiptNumber} (${r.method})`,
+            debit: r.isReversal ? r.amountEgp : 0,
+            credit: r.isReversal ? 0 : r.amountEgp,
           })),
       ].sort((a, b) => a.date.localeCompare(b.date))
     : [];
@@ -450,6 +480,23 @@ export const UnitStatementScreen: React.FC<{
               </option>
             ))}
           </select>
+          {summary && (
+            <button
+              type="button"
+              onClick={() => {
+                const csv = buildUnitStatementCsv(building, summary.unit.id);
+                triggerFileDownload(
+                  `unit-statement-${summary.unit.code}.csv`,
+                  csv,
+                  'text/csv;charset=utf-8'
+                );
+              }}
+              className="no-print inline-flex items-center gap-1.5 px-3 py-2 border border-teal-600 bg-teal-50 rounded-lg text-xs font-semibold text-teal-900 hover:bg-teal-100 whitespace-nowrap shrink-0"
+            >
+              <Download className="w-4 h-4" />
+              <span>تصدير CSV</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => window.print()}
@@ -508,7 +555,83 @@ export const UnitStatementScreen: React.FC<{
             </div>
           </div>
 
+          {chargeLedger && (
+            <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-display text-sm font-bold text-slate-900">
+                    حالة تسوية المطالبات (تخصيص FIFO على مستوى كل مطالبة)
+                  </div>
+                  <div className="text-xs text-slate-500 mt-0.5">
+                    يوضح المسدد والمتبقي لكل مطالبة مستقلة بالإضافة إلى الرصيد المقدم غير المخصص (حساب 2100).
+                  </div>
+                </div>
+                {chargeLedger.unallocatedAdvanceCreditMinor > 0 && (
+                  <div className="text-xs font-mono-num font-semibold text-teal-800 bg-teal-50 border border-teal-200 px-3 py-1 rounded-lg">
+                    رصيد مقدم غير مخصص (2100): {formatEgp(chargeLedger.unallocatedAdvanceCreditEgp)}
+                  </div>
+                )}
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-right">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+                    <tr>
+                      <th className="py-2.5 px-4">الاستحقاق / الفترة</th>
+                      <th className="py-2.5 px-4">المطالبة</th>
+                      <th className="py-2.5 px-4">القيمة</th>
+                      <th className="py-2.5 px-4">المسدد</th>
+                      <th className="py-2.5 px-4">المتبقي</th>
+                      <th className="py-2.5 px-4">حالة التسوية</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {chargeLedger.charges.map((row) => (
+                      <tr key={row.charge.id} className="hover:bg-slate-50">
+                        <td className="py-2.5 px-4 font-mono-num text-xs text-slate-600">
+                          <div>{row.charge.dueDate}</div>
+                          <div className="text-slate-400">{row.charge.period}</div>
+                        </td>
+                        <td className="py-2.5 px-4 text-slate-900 font-medium">
+                          {row.charge.title}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono-num">
+                          {formatEgp(row.amountEgp)}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono-num text-emerald-700">
+                          {formatEgp(row.paidEgp)}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono-num font-semibold text-amber-700">
+                          {formatEgp(row.remainingEgp)}
+                        </td>
+                        <td className="py-2.5 px-4 text-xs font-semibold">
+                          <span
+                            className={
+                              row.status === 'paid'
+                                ? 'text-emerald-700'
+                                : row.status === 'partially_paid'
+                                  ? 'text-amber-700'
+                                  : 'text-rose-700'
+                            }
+                          >
+                            {row.status === 'paid'
+                              ? 'مسدد بالكامل'
+                              : row.status === 'partially_paid'
+                                ? 'سداد جزئي'
+                                : 'غير مسدد'}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 font-display text-sm font-bold text-slate-900">
+              دفتر حركات الوحدة (مدين / دائن)
+            </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm text-right">
                 <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600">

@@ -19,11 +19,18 @@ import {
   addUnitToBuilding,
   applyAssessmentRun,
   approvePaymentSubmission,
+  approvePendingExpense,
+  deleteBudgetLine,
   postIncomeExpenseEntry,
+  rejectPendingExpense,
   reverseIncomeExpenseEntry,
+  reverseReceipt,
   saveCustomAllocationDraft,
+  updateAutoApplyAdvanceCredits,
   updateBankOverdraftPolicy,
+  updateExpenseApprovalPolicy,
   updateUnitInBuilding,
+  upsertBudgetLine,
 } from './utils/accountingEngine';
 import { getTodayIsoDate } from './utils/calculations';
 import { Layout } from './components/Layout';
@@ -126,6 +133,8 @@ export const App: React.FC = () => {
       receiptSeqPad: 4,
       receiptSequences: { [year]: 0 },
       overdraftPolicy: { cash: 'block', bank: 'block', reserve: 'block' },
+      expenseApprovalPolicy: { enabled: true, dualControlThresholdMinor: 500000 },
+      autoApplyAdvanceCredits: true,
       openingBalances: { cash: 5000, bank: 25000, reserve: 10000 },
       accountMeta: {
         cash: {
@@ -185,7 +194,9 @@ export const App: React.FC = () => {
       assessmentDrafts: [],
       paymentSubmissions: [],
       receipts: [],
+      paymentAllocations: [],
       incomeExpenses: [],
+      budgetLines: [],
       auditLog: [],
       tickets: [],
       suppliers: [],
@@ -342,6 +353,91 @@ export const App: React.FC = () => {
           : s
       ),
     }));
+  };
+
+  const handleApprovePendingExpense = (entryId: string): ActionOutcome => {
+    const res = approvePendingExpense(activeBuilding, {
+      entryId,
+      approverRole: activeRole,
+      approvedDate: getTodayIsoDate(),
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building);
+    return { ok: true };
+  };
+
+  const handleRejectPendingExpense = (
+    entryId: string,
+    reason: string
+  ): ActionOutcome => {
+    const res = rejectPendingExpense(activeBuilding, {
+      entryId,
+      approverRole: activeRole,
+      reason,
+      rejectedDate: getTodayIsoDate(),
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building);
+    return { ok: true };
+  };
+
+  const handleUpsertBudgetLine = (payload: {
+    id?: string;
+    fiscalYear: string;
+    category: string;
+    plannedAmountInput: number | string;
+    notes?: string;
+  }): ActionOutcome => {
+    const res = upsertBudgetLine(activeBuilding, {
+      ...payload,
+      actorRole: activeRole,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building);
+    return { ok: true };
+  };
+
+  const handleDeleteBudgetLine = (budgetLineId: string): ActionOutcome => {
+    const res = deleteBudgetLine(activeBuilding, {
+      budgetLineId,
+      actorRole: activeRole,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building);
+    return { ok: true };
+  };
+
+  const handleReverseReceipt = (payload: {
+    receiptId: string;
+    reason: string;
+    date?: string;
+  }): ActionOutcome => {
+    const res = reverseReceipt(activeBuilding, {
+      ...payload,
+      actorRole: activeRole,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building);
+    return { ok: true };
+  };
+
+  const handleUpdateExpenseApprovalPolicy = (payload: {
+    enabled: boolean;
+    dualControlThresholdInput: number | string;
+  }): ActionOutcome => {
+    const res = updateExpenseApprovalPolicy(activeBuilding, {
+      ...payload,
+      actorRole: activeRole,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building);
+    return { ok: true };
+  };
+
+  const handleChangeAutoApplyAdvanceCredits = (enabled: boolean) => {
+    replaceActiveBuilding(
+      updateAutoApplyAdvanceCredits(activeBuilding, enabled, activeRole)
+    );
   };
 
   const handleAddTicket = (
@@ -566,6 +662,10 @@ export const App: React.FC = () => {
           activeRole={activeRole}
           onAddEntry={handleAddIncomeExpense}
           onReverseEntry={handleReverseIncomeExpense}
+          onApprovePendingExpense={handleApprovePendingExpense}
+          onRejectPendingExpense={handleRejectPendingExpense}
+          onUpsertBudgetLine={handleUpsertBudgetLine}
+          onDeleteBudgetLine={handleDeleteBudgetLine}
         />
       )}
 
@@ -574,6 +674,7 @@ export const App: React.FC = () => {
           building={activeBuilding}
           onApproveSubmissionDemo={handleApproveSubmissionDemo}
           onRejectSubmissionDemo={handleRejectSubmissionDemo}
+          onReverseReceipt={handleReverseReceipt}
         />
       )}
 
@@ -615,6 +716,8 @@ export const App: React.FC = () => {
           building={activeBuilding}
           onChangeDefaultMethod={handleChangeDefaultMethod}
           onChangeBankOverdraftPolicy={handleChangeBankOverdraftPolicy}
+          onUpdateExpenseApprovalPolicy={handleUpdateExpenseApprovalPolicy}
+          onChangeAutoApplyAdvanceCredits={handleChangeAutoApplyAdvanceCredits}
           onToggleMemberStatus={handleToggleMemberStatus}
           onChangeMemberRole={handleChangeMemberRole}
         />

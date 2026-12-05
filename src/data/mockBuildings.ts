@@ -16,6 +16,8 @@ export const INITIAL_BUILDINGS: BuildingData[] = [
     receiptSeqPad: 4,
     receiptSequences: { '2026': 1008 },
     overdraftPolicy: { cash: 'block', bank: 'block', reserve: 'block' },
+    expenseApprovalPolicy: { enabled: true, dualControlThresholdMinor: 500000 },
+    autoApplyAdvanceCredits: true,
     openingBalances: {
       cash: 14500,
       bank: 118000,
@@ -345,6 +347,7 @@ export const INITIAL_BUILDINGS: BuildingData[] = [
         notes: 'سلمت للأمن — بانتظار تأكيد أمين الصندوق',
       },
     ],
+    paymentAllocations: [],
     incomeExpenses: [
       { id: 'ie-1', type: 'مصروف', category: 'أمن وحراسة', description: 'عقد شركة الحراسة الليلية — يوليو', amountEgp: 5200, date: '2026-07-28', accountId: 'bank', supplierName: 'شركة النيل للحراسات', reference: 'EXP-2026-071' },
       { id: 'ie-2', type: 'مصروف', category: 'صيانة مصاعد', description: 'صيانة دورية لمصعدي البرج — أغسطس', amountEgp: 3400, date: '2026-08-20', accountId: 'bank', supplierName: 'المصرية للمصاعد (أوتيس)', reference: 'EXP-2026-082' },
@@ -356,6 +359,13 @@ export const INITIAL_BUILDINGS: BuildingData[] = [
       { id: 'ie-8', type: 'مصروف', category: 'أمن وحراسة', description: 'عقد شركة الحراسة الليلية — نوفمبر', amountEgp: 5200, date: '2026-11-28', accountId: 'bank', supplierName: 'شركة النيل للحراسات', reference: 'EXP-2026-113' },
       { id: 'ie-9', type: 'مصروف', category: 'صيانة عامة', description: 'إصلاح موتور رفع المياه الرئيسي + بلف عدم ارتجاع', amountEgp: 2950, date: '2026-12-02', accountId: 'cash', supplierName: 'ورشة المهندس للأعمال الميكانيكية', reference: 'EXP-2026-121' },
       { id: 'ie-10', type: 'إيراد متنوع', category: 'غرامة تشوينات', description: 'رسوم إشغال ممر خلفي مؤقت لنقل أثاث', amountEgp: 900, date: '2026-12-03', accountId: 'cash', reference: 'INC-2026-122' },
+    ],
+    budgetLines: [
+      { id: 'bdg-1', fiscalYear: '2026', category: 'أمن وحراسة', plannedMinor: 1800000, plannedEgp: 18000, notes: 'عقد الحراسة الليلية النصف سنوي' },
+      { id: 'bdg-2', fiscalYear: '2026', category: 'صيانة مصاعد', plannedMinor: 900000, plannedEgp: 9000, notes: 'صيانة دورية وقطع غيار — تجاوز طارئ بسبب لوحة التحكم' },
+      { id: 'bdg-3', fiscalYear: '2026', category: 'كهرباء ومرافق', plannedMinor: 600000, plannedEgp: 6000, notes: 'كهرباء المداخل والمصاعد والجراج' },
+      { id: 'bdg-4', fiscalYear: '2026', category: 'نظافة ومستلزمات', plannedMinor: 350000, plannedEgp: 3500, notes: 'منظفات ومطهرات المداخل' },
+      { id: 'bdg-5', fiscalYear: '2026', category: 'صيانة عامة', plannedMinor: 500000, plannedEgp: 5000, notes: 'أعمال سباكة وطلمبات وإضاءة' },
     ],
     auditLog: [],
     tickets: [
@@ -429,6 +439,8 @@ export const INITIAL_BUILDINGS: BuildingData[] = [
     receiptSeqPad: 3,
     receiptSequences: { '2026': 104 },
     overdraftPolicy: { cash: 'block', bank: 'block', reserve: 'block' },
+    expenseApprovalPolicy: { enabled: true, dualControlThresholdMinor: 500000 },
+    autoApplyAdvanceCredits: true,
     openingBalances: {
       cash: 8200,
       bank: 64500,
@@ -489,10 +501,15 @@ export const INITIAL_BUILDINGS: BuildingData[] = [
     paymentSubmissions: [
       { id: 'sz-1', unitId: 'uz-r01', ownerId: 'pz-mona', period: '2026-11 / 2026-12', amountEgp: 3600, method: 'إنستاباي', referenceNumber: 'IPA-YZ-5519', submittedAt: '2026-12-04', status: 'قيد المراجعة', accountId: 'bank', notes: 'سداد شهرين لوحدة الرووف R-01' },
     ],
+    paymentAllocations: [],
     incomeExpenses: [
       { id: 'iez-1', type: 'مصروف', category: 'لاندسكيب وحدائق', description: 'قص نجيل وتسميد الحديقة المحيطة — أكتوبر', amountEgp: 2400, date: '2026-10-22', accountId: 'cash', supplierName: 'شركة جرين لاين', reference: 'EXP-YZ-01' },
       { id: 'iez-2', type: 'مصروف', category: 'أمن وبوابات', description: 'صيانة ذراع بوابة الجراج الكهربائية', amountEgp: 3100, date: '2026-11-18', accountId: 'bank', supplierName: 'تكنو جيت', reference: 'EXP-YZ-02' },
       { id: 'iez-3', type: 'مصروف', category: 'لاندسكيب وحدائق', description: 'صيانة شبكة الري بالتنقيط — ديسمبر', amountEgp: 1650, date: '2026-12-02', accountId: 'cash', supplierName: 'شركة جرين لاين', reference: 'EXP-YZ-03' },
+    ],
+    budgetLines: [
+      { id: 'bdgz-1', fiscalYear: '2026', category: 'لاندسكيب وحدائق', plannedMinor: 450000, plannedEgp: 4500, notes: 'صيانة الحدائق والري' },
+      { id: 'bdgz-2', fiscalYear: '2026', category: 'أمن وبوابات', plannedMinor: 400000, plannedEgp: 4000, notes: 'صيانة البوابات والكاميرات' },
     ],
     auditLog: [],
     tickets: [

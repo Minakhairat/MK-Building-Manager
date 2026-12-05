@@ -131,5 +131,42 @@ All original Phase B test executions (`33` planned, `27` executed, `13 PASS`, `1
 
 Following explicit user approval (`موافق ، الاختيار الاول`), all 12 verified source files were promoted from `/tmp/mk-building-manager-preview/src/` into `/app/applet/src/` (12/12 SHA-256 verified identical) together with `tests/phase_c_regression.test.ts` (SHA-256: `c9812c32218bdcca75ea7513ae52c754af389d40410112b46b522f95efa5f435`). Re-running the full 26-case suite directly against `/app/applet/src/` produced **`26 / 26 PASS` (`0 FAIL`)**, confirming the exact same matrix outcome (`27 PASS`, `0 FAIL`, `4 BLOCKED`, `1 NOT RUN`, `1 NOT APPLICABLE`) on the live `/app/applet/` DEMO workspace.
 
+---
+
+## 5. Phase D — Remaining DEMO Accounting Capabilities Verification Addendum (2026-12-05)
+
+**Authorization:** Explicit user approval (`كمل المرحلة اللي بعدها`) to implement and verify the 4 previously `BLOCKED` DEMO accounting capabilities (`EXP-002`, `BUD-001`, `RCP-003`, `RPT-003A`) inside `/app/applet/` under strict **DEMO / NON-PRODUCTION** scope (zero Firebase, Google Cloud, IAM, billing, or live production operations).  
+**Automated Regression Suite (Phase C):** `/app/applet/tests/phase_c_regression.test.ts` — **`26 / 26 PASS` (`0 FAIL`)** (SHA-256: `1961d9b270411fc8f3f28e58c0512bbda64a78a020b6659daa9e018cf298670d`)  
+**Automated Phase D Suite:** `/app/applet/tests/phase_d_accounting.test.ts` — **`20 / 20 PASS` (`0 FAIL`)** (SHA-256: `275cf602ccf5e664f4519ae5aafe6e57ab6539c5fb21ce332d01310cfb16ad6d`)  
+**Total Executed Automated Assertions:** **`46 / 46 PASS` (`0 FAIL`)**  
+**Phase D Raw Evidence JSON:** `/tmp/mk-accounting-phase-d/phase_d_raw_evidence.json` (SHA-256: `4574dc83207523611ffc050b78038daf57492d0956b14db6f82396ede9dd87fc`)
+
+### 5.1 Phase C vs Phase D Coverage Matrix Comparison
+
+To maintain strict honesty regarding export capabilities, `RPT-003` is split into **`RPT-003A`** (real downloadable UTF-8 BOM CSV & multi-sheet Arabic RTL Excel SpreadsheetML `.xls` export) and **`RPT-003B`** (standalone binary Arabic `.pdf` generator — remains **`BLOCKED`**; `window.print()` is never counted as PDF export proof).
+
+| Metric | Phase B / B.1 (Pre-Fix) | Phase C (Post-Fix) | Phase D (Capabilities Complete, DEMO-Only) | Notes |
+|---|---:|---:|---:|---|
+| **Total Planned Tests** | **33** | **33** | **34** | Original 33 tests with `RPT-003` split honestly into `RPT-003A` (CSV/Excel) & `RPT-003B` (binary Arabic PDF) |
+| **Actually Executed (`PASS` + `FAIL`)** | **27** | **27** | **31** | `27` Phase C baseline/repaired + `4` Phase D capabilities (`EXP-002`, `BUD-001`, `RCP-003`, `RPT-003A`) |
+| `PASS` | **13** | **27** | **31** | Verified across `46 / 46` automated tests (`26` Phase C + `20` Phase D), `tsc --noEmit` & Vite build |
+| `FAIL` | **14** | **0** | **0** | Zero open DEMO failures |
+| `BLOCKED` | **4** | **4** | **1** | `RPT-003B` — standalone binary Arabic PDF export (not implemented; never converted to `PASS`) |
+| `NOT RUN` | **1** | **1** | **1** | `RPT-002` — physical browser print rendering unavailable in headless container (never converted to `PASS`) |
+| `NOT APPLICABLE` | **1** | **1** | **1** | `PROD-001` — backend/cloud/Firestore/Auth/concurrency production scope (never converted to `PASS`) |
+
+### 5.2 Phase D Capability Verification Delta Table
+
+| Matrix ID | Capability / Scope | Phase D Test IDs | Phase C Status | Phase D Status (DEMO-Only) | Observed Phase D Evidence (`phase_d_raw_evidence.json`) |
+|---|---|---|---|---|---|
+| `EXP-002` | Expense Approval & Dual-Control Workflow (`pending_approval` -> `posted_paid` / `rejected`) | `EXP-002A` .. `EXP-002G` (7 tests) | `BLOCKED` | **`PASS` (DEMO-ONLY)** | Below-threshold (`<= 5,000 EGP`) treasurer expense posts immediately (`posted_paid`); above-threshold (`> 5,000 EGP`) & board-member expenses queue in `pending_approval` with **zero impact** on cash/bank, totals, trends, or budget; blocks `مالك وحدة` creation (`EXPENSE_ROLE_DENIED`), creator self-approval (`DUAL_CONTROL_VIOLATION`), unauthorized approvers (`APPROVER_ROLE_DENIED`), reversing unposted (`CANNOT_REVERSE_UNPOSTED`), short rejection reasons (`< 5` chars -> `REASON_REQUIRED`), and approval-time cash overdraft (`CASH_OVERDRAFT_BLOCKED`); second authorized role (`رئيس اتحاد الملاك` / `أمين الصندوق`) approves & posts cleanly; configurable threshold policy rejects negatives (`INVALID_THRESHOLD`). |
+| `BUD-001` | Planned vs Actual Budget Engine & Variance Overrun Alerts | `BUD-001A` .. `BUD-001D` (4 tests) | `BLOCKED` | **`PASS` (DEMO-ONLY)** | Building 1 clean 2026 baseline reconciles exact minor units: `planned = 41,500 EGP`, `actual = 34,700 EGP === summary.totalExpenses`, `variance = +6,800 EGP`, `صيانة مصاعد` = `overrun (-1,200 EGP)`, `أمن وحراسة` = `warning (86.7%)`; posted reversals net accurately (`34,700 -> 36,700 -> 34,700`); pending/rejected expenses excluded; CRUD validates fiscal year, positive minor amount, unique category per year (`DUPLICATE_BUDGET_CATEGORY`), edit & delete; unbudgeted category expenses surface automatically with `status = unbudgeted`. |
+| `RCP-003` | Per-Charge `PaymentAllocation` (FIFO / Partial / Overpayment `2100`), Auto-Apply Toggle & Immutable `reverseReceipt` | `RCP-003A` .. `RCP-003F` (6 tests) | `BLOCKED` | **`PASS` (DEMO-ONLY)** | Partial payment (`650.25 EGP`) allocates FIFO to oldest open charge (`status = partially_paid`, `rem = 999.75 EGP`); overpayment settles remaining charge (`paid`) and stores exact surplus (`500.25 EGP`) in `AdvanceCredit (2100)`; auto-apply (`autoApplyAdvanceCredits = true`) settles new assessments automatically while `false` preserves pure advance deposits unallocated in `2100`; immutable `reverseReceipt` issues `REV-MK-2026-1009`, preserves original receipt & monotonic sequence (`MK-2026-1010`, never reusing `1009`), reopens charges, blocks cash overdrafts (`REVERSAL_OVERDRAFT_BLOCKED`), and cascades excess `advance_credit` allocations cleanly (`remMinor = 245000 === finDueMinor`). |
+| `RPT-003A` | Real Downloadable CSV (UTF-8 BOM, RFC-4180, Formula-Injection Safe) & 4-Sheet Arabic RTL Excel SpreadsheetML (`.xls`) Export | `RPT-003A-CSV`, `RPT-003A-INJECTION`, `RPT-003A-EXCEL` (3 tests) | `BLOCKED` | **`PASS` (DEMO-ONLY)** | All 6 CSV exporters emit UTF-8 BOM (`\uFEFF`), CRLF rows, and exact reconciled 2-decimal amounts (`270450.00`, `19450.00`, `7000.00`, `34700.00`, `41500.00`, `-1200.00`); `escapeCsvCell` neutralizes `=`, `+`, `-`, `@` text formula injection with RFC-4180 quoting while preserving numeric exports (`-1200.5`); Excel XML `.xls` workbook emits well-formed 4-sheet Arabic RTL (`ss:RightToLeft="1"` x 4) with reconciled totals (`14,661` bytes). |
+| `RPT-003B` | Standalone Binary Arabic PDF Document Generator (`.pdf` with embedded RTL Arabic font shaping) | — | `BLOCKED` | **`BLOCKED`** | Deferred honestly; in-browser `window.print()` is NOT treated as proof of standalone PDF export. |
+| `RPT-002` | Physical Browser Print Rendering (`window.print()`) | — | `NOT RUN` | **`NOT RUN`** | Headless container cannot run physical desktop/mobile browser print dialogs; static `@media print` CSS remains verified (`DEF-ACC-012-STATIC`). |
+| `PROD-001` | Backend Concurrency, Firestore Rules, Real Auth, Cloud Persistence & Server Idempotency | — | `NOT APPLICABLE` | **`NOT APPLICABLE`** | Explicitly excluded from DEMO-only Phase D; zero Firebase/GCP connections. |
+
+
 
 

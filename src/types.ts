@@ -36,6 +36,34 @@ export interface OverdraftPolicyConfig {
   reserve: 'block';
 }
 
+export interface ExpenseApprovalPolicyConfig {
+  enabled: boolean;
+  /** Expenses strictly above this threshold (in piasters) require dual-control approval */
+  dualControlThresholdMinor: number;
+}
+
+export interface BudgetLine {
+  id: string;
+  fiscalYear: string; // e.g. '2026'
+  category: string;
+  plannedMinor: number;
+  plannedEgp: number;
+  notes?: string;
+}
+
+export interface PaymentAllocationRecord {
+  id: string;
+  source: 'receipt' | 'advance_credit';
+  receiptId?: string;
+  chargeId: string;
+  unitId: string;
+  amountMinor: number;
+  amountEgp: number;
+  allocatedAt: string;
+  reversed?: boolean;
+  reversedAt?: string;
+}
+
 export interface Person {
   id: string;
   name: string;
@@ -127,6 +155,12 @@ export interface Receipt {
   method: 'تحويل بنكي' | 'إنستاباي' | 'نقدي للصندوق';
   issuedAt: string; // cash transaction date YYYY-MM-DD
   issuedBy: string;
+  isReversal?: boolean;
+  reversesReceiptId?: string;
+  reversedByReceiptId?: string;
+  reversalReason?: string;
+  reversedAt?: string;
+  allocationManaged?: boolean;
 }
 
 export interface ExpenseIncomeEntry {
@@ -140,12 +174,18 @@ export interface ExpenseIncomeEntry {
   accountId: FinancialAccountId;
   supplierName?: string;
   reference: string;
-  status?: 'posted' | 'reversed';
+  status?: 'posted' | 'posted_paid' | 'pending_approval' | 'rejected' | 'reversed';
   isReversal?: boolean;
   reversesEntryId?: string;
   reversedByEntryId?: string;
   reversalReason?: string;
   actorRole?: string;
+  createdByRole?: string;
+  approvedByRole?: string;
+  approvedAt?: string;
+  rejectedByRole?: string;
+  rejectedAt?: string;
+  rejectionReason?: string;
   createdAtIso?: string;
   overdraftAuthorizedBy?: string;
   overdraftReason?: string;
@@ -160,9 +200,19 @@ export interface DemoAuditEvent {
     | 'CUSTOM_DRAFT_SAVED'
     | 'INCOME_EXPENSE_POSTED'
     | 'INCOME_EXPENSE_REVERSED'
+    | 'EXPENSE_SUBMITTED_FOR_APPROVAL'
+    | 'EXPENSE_APPROVED'
+    | 'EXPENSE_REJECTED'
     | 'BANK_OVERDRAFT_AUTHORIZED'
     | 'RECEIPT_ISSUED'
-    | 'OVERDRAFT_POLICY_UPDATED';
+    | 'RECEIPT_REVERSED'
+    | 'PAYMENT_ALLOCATED'
+    | 'ADVANCE_CREDIT_APPLIED'
+    | 'BUDGET_LINE_SAVED'
+    | 'BUDGET_LINE_DELETED'
+    | 'OVERDRAFT_POLICY_UPDATED'
+    | 'APPROVAL_POLICY_UPDATED'
+    | 'AUTO_APPLY_CREDIT_UPDATED';
   targetEntityId: string;
   reason?: string;
   details: string;
@@ -249,6 +299,8 @@ export interface BuildingData {
   receiptSeqPad: number;
   receiptSequences: Record<string, number>;
   overdraftPolicy: OverdraftPolicyConfig;
+  expenseApprovalPolicy: ExpenseApprovalPolicyConfig;
+  autoApplyAdvanceCredits: boolean;
   openingBalances: Record<FinancialAccountId, number>;
   accountMeta: Record<
     FinancialAccountId,
@@ -261,7 +313,9 @@ export interface BuildingData {
   assessmentDrafts: CustomAllocationDraft[];
   paymentSubmissions: PaymentSubmission[];
   receipts: Receipt[];
+  paymentAllocations: PaymentAllocationRecord[];
   incomeExpenses: ExpenseIncomeEntry[];
+  budgetLines: BudgetLine[];
   auditLog: DemoAuditEvent[];
   tickets: MaintenanceTicket[];
   suppliers: Supplier[];

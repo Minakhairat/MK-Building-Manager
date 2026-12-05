@@ -1,18 +1,22 @@
 import type {
   AllocationMethod,
   BankOverdraftPolicy,
+  BudgetLine,
   BuildingData,
   ChargeItem,
   CustomAllocationDraft,
   DemoAuditEvent,
   DemoRole,
+  ExpenseApprovalPolicyConfig,
   ExpenseIncomeEntry,
   FinancialAccountId,
+  PaymentAllocationRecord,
   Receipt,
   Unit,
 } from '../types';
 import {
   computeAccountDetails,
+  computeUnitChargeLedger,
   evaluateAllocation,
   formatMinorEgp,
   getTodayIsoDate,
@@ -78,6 +82,7 @@ export function applyAssessmentRun(
   assessmentRunId: string;
   createdCharges: ChargeItem[];
   totalAmountMinor: number;
+  advanceAllocations: PaymentAllocationRecord[];
 }> {
   const runId = payload.assessmentRunId.trim();
   if (!runId) {
@@ -170,6 +175,46 @@ export function applyAssessmentRun(
     createdAt,
   }));
 
+  // RCP-003: Auto-apply existing AdvanceCredit (2100) to newly created charges if policy enabled
+  const advanceAllocations: PaymentAllocationRecord[] = [];
+  const advanceAuditEvents: DemoAuditEvent[] = [];
+  if (building.autoApplyAdvanceCredits) {
+    const remainingCreditByUnit = new Map<string, number>();
+    for (const charge of createdCharges) {
+      let availableCredit = remainingCreditByUnit.get(charge.unitId);
+      if (availableCredit === undefined) {
+        availableCredit = computeUnitChargeLedger(
+          building,
+          charge.unitId
+        ).unallocatedAdvanceCreditMinor;
+        remainingCreditByUnit.set(charge.unitId, availableCredit);
+      }
+      const chargeMinor = resolveAmountMinor(charge.amountEgp, charge.amountMinor);
+      if (availableCredit > 0 && chargeMinor > 0) {
+        const appliedMinor = Math.min(availableCredit, chargeMinor);
+        runNonce += 1;
+        advanceAllocations.push({
+          id: `alloc-adv-${Date.now()}-${runNonce}`,
+          source: 'advance_credit',
+          chargeId: charge.id,
+          unitId: charge.unitId,
+          amountMinor: appliedMinor,
+          amountEgp: minorToEgp(appliedMinor),
+          allocatedAt: createdAt,
+        });
+        remainingCreditByUnit.set(charge.unitId, availableCredit - appliedMinor);
+        advanceAuditEvents.push(
+          makeAuditEvent(
+            payload.actorRole ?? 'مستخدم تجريبي',
+            'ADVANCE_CREDIT_APPLIED',
+            charge.id,
+            `DEMO ONLY: تطبيق رصيد مقدم (2100) بقيمة ${formatMinorEgp(appliedMinor)} تلقائياً على المطالبة ${charge.title} للوحدة ${charge.unitId}`
+          )
+        );
+      }
+    }
+  }
+
   const actorRole = payload.actorRole ?? 'مستخدم تجريبي';
   const runRecord = {
     assessmentRunId: runId,
@@ -196,13 +241,18 @@ export function applyAssessmentRun(
     building: {
       ...building,
       charges: [...building.charges, ...createdCharges],
+      paymentAllocations: [
+        ...(building.paymentAllocations ?? []),
+        ...advanceAllocations,
+      ],
       assessmentRuns: [...building.assessmentRuns, runRecord],
-      auditLog: [auditEvent, ...building.auditLog],
+      auditLog: [...advanceAuditEvents, auditEvent, ...building.auditLog],
     },
     data: {
       assessmentRunId: runId,
       createdCharges,
       totalAmountMinor: evaluation.totalAllocatedMinor,
+      advanceAllocations,
     },
   };
 }
@@ -338,11 +388,12 @@ export function postIncomeExpenseEntry(
   }
 
   const actorRole = payload.actorRole ?? 'أمين الصندوق';
+
   const extraAuditEvents: DemoAuditEvent[] = [];
   let overdraftAuthorizedBy: string | undefined;
   let overdraftReason: string | undefined;
 
-  // DEF-ACC-003: Overdraft Policy Enforcement
+  // DEF-ACC-003: Overdraft Policy Enforcement (evaluated before approval queueing so impossible cash/reserve overdrafts fail immediately)
   if (payload.type === 'مصروف') {
     const accountDetails = computeAccountDetails(building, payload.accountId);
     const availableMinor = accountDetails.currentBalanceMinor;
@@ -403,6 +454,27 @@ export function postIncomeExpenseEntry(
     }
   }
 
+  // EXP-002: Unit owners cannot create building expenses
+  if (payload.type === 'مصروف' && String(actorRole) === 'مالك وحدة') {
+    return {
+      ok: false,
+      code: 'EXPENSE_ROLE_DENIED',
+      error: 'مرفوض: لا يملك مالك الوحدة صلاحية إنشاء أو ترحيل مصروفات العقار.',
+    };
+  }
+
+  // EXP-002: Dual-Control Expense Approval Policy
+  const approvalPolicy = building.expenseApprovalPolicy ?? {
+    enabled: false,
+    dualControlThresholdMinor: 500000,
+  };
+  const requiresApproval =
+    payload.type === 'مصروف' &&
+    approvalPolicy.enabled &&
+    !payload.overdraftAuthorization?.authorized &&
+    (amountMinor > approvalPolicy.dualControlThresholdMinor ||
+      String(actorRole) === 'عضو مجلس إدارة');
+
   runNonce += 1;
   const entryId = `ie-${Date.now()}-${runNonce}`;
   const reference =
@@ -422,9 +494,12 @@ export function postIncomeExpenseEntry(
     accountId: payload.accountId,
     supplierName: payload.supplierName?.trim() || undefined,
     reference,
-    status: 'posted',
+    status: requiresApproval ? 'pending_approval' : 'posted_paid',
     isReversal: false,
     actorRole: String(actorRole),
+    createdByRole: String(actorRole),
+    approvedByRole: requiresApproval ? undefined : String(actorRole),
+    approvedAt: requiresApproval ? undefined : entryDate,
     createdAtIso: new Date().toISOString(),
     overdraftAuthorizedBy,
     overdraftReason,
@@ -432,9 +507,11 @@ export function postIncomeExpenseEntry(
 
   const auditEvent = makeAuditEvent(
     String(actorRole),
-    'INCOME_EXPENSE_POSTED',
+    requiresApproval ? 'EXPENSE_SUBMITTED_FOR_APPROVAL' : 'INCOME_EXPENSE_POSTED',
     entryId,
-    `DEMO ONLY: ترحيل ${newEntry.type} بقيمة ${formatMinorEgp(amountMinor)} على ${building.accountMeta[payload.accountId].label}`
+    requiresApproval
+      ? `DEMO ONLY: تقديم مصروف "${description}" بقيمة ${formatMinorEgp(amountMinor)} للاعتماد المزدوج (بدون أثر على الأرصدة قبل الاعتماد)`
+      : `DEMO ONLY: ترحيل ${newEntry.type} بقيمة ${formatMinorEgp(amountMinor)} على ${building.accountMeta[payload.accountId].label}`
   );
 
   return {
@@ -445,6 +522,287 @@ export function postIncomeExpenseEntry(
       auditLog: [auditEvent, ...extraAuditEvents, ...building.auditLog],
     },
     data: newEntry,
+  };
+}
+
+const EXPENSE_APPROVER_ROLES: string[] = ['رئيس اتحاد الملاك', 'أمين الصندوق'];
+
+/**
+ * EXP-002: Approves a pending_approval expense with dual-control enforcement
+ * and fresh overdraft verification at approval time.
+ */
+export function approvePendingExpense(
+  building: BuildingData,
+  payload: {
+    entryId: string;
+    approverRole: DemoRole | string;
+    approvedDate?: string;
+    overdraftAuthorization?: {
+      authorized: boolean;
+      authorizedBy: DemoRole | string;
+      reason: string;
+    };
+  }
+): DomainResult<ExpenseIncomeEntry> {
+  const entry = building.incomeExpenses.find((e) => e.id === payload.entryId);
+  if (!entry) {
+    return {
+      ok: false,
+      code: 'ENTRY_NOT_FOUND',
+      error: 'المصروف المطلوب اعتماده غير موجود.',
+    };
+  }
+  if (entry.type !== 'مصروف' || entry.status !== 'pending_approval') {
+    return {
+      ok: false,
+      code: 'ENTRY_NOT_PENDING',
+      error: 'هذا القيد ليس في حالة انتظار الاعتماد.',
+    };
+  }
+
+  const approverRole = String(payload.approverRole);
+  if (!EXPENSE_APPROVER_ROLES.includes(approverRole)) {
+    return {
+      ok: false,
+      code: 'APPROVER_ROLE_DENIED',
+      error: 'فقط رئيس اتحاد الملاك أو أمين الصندوق يملك صلاحية اعتماد المصروفات المعلقة.',
+    };
+  }
+
+  const amountMinor = resolveAmountMinor(entry.amountEgp, entry.amountMinor);
+  const thresholdMinor =
+    building.expenseApprovalPolicy?.dualControlThresholdMinor ?? 500000;
+
+  if (
+    amountMinor > thresholdMinor &&
+    entry.createdByRole &&
+    entry.createdByRole === approverRole
+  ) {
+    return {
+      ok: false,
+      code: 'DUAL_CONTROL_VIOLATION',
+      error: `انتهاك الرقابة المزدوجة: يتجاوز المصروف (${formatMinorEgp(amountMinor)}) الحد المعتمد (${formatMinorEgp(thresholdMinor)})، ولا يجوز لنفس الدور (${approverRole}) الذي أنشأ الطلب اعتماده. يجب الاعتماد بواسطة الدور المخوّل الآخر.`,
+    };
+  }
+
+  const approvedAt = payload.approvedDate?.trim() || getTodayIsoDate();
+  if (!isValidIsoDate(approvedAt)) {
+    return {
+      ok: false,
+      code: 'INVALID_DATE',
+      error: 'تاريخ الاعتماد غير صالح (YYYY-MM-DD).',
+    };
+  }
+
+  // Re-verify account balance at approval time (DEF-ACC-003)
+  const extraAuditEvents: DemoAuditEvent[] = [];
+  let overdraftAuthorizedBy = entry.overdraftAuthorizedBy;
+  let overdraftReason = entry.overdraftReason;
+  const availableMinor = computeAccountDetails(
+    building,
+    entry.accountId
+  ).currentBalanceMinor;
+
+  if (amountMinor > availableMinor) {
+    if (entry.accountId === 'cash') {
+      return {
+        ok: false,
+        code: 'CASH_OVERDRAFT_BLOCKED',
+        error: `مرفوض عند الاعتماد: رصيد الصندوق النقدي المتاح (${formatMinorEgp(availableMinor)}) أقل من قيمة المصروف (${formatMinorEgp(amountMinor)}).`,
+      };
+    }
+    if (entry.accountId === 'reserve') {
+      return {
+        ok: false,
+        code: 'RESERVE_OVERDRAFT_BLOCKED',
+        error: `مرفوض عند الاعتماد: رصيد الاحتياطي المتاح (${formatMinorEgp(availableMinor)}) أقل من قيمة المصروف (${formatMinorEgp(amountMinor)}).`,
+      };
+    }
+    if (building.overdraftPolicy.bank === 'block') {
+      return {
+        ok: false,
+        code: 'BANK_OVERDRAFT_BLOCKED',
+        error: `مرفوض عند الاعتماد: رصيد البنك المتاح (${formatMinorEgp(availableMinor)}) أقل من قيمة المصروف (${formatMinorEgp(amountMinor)}).`,
+      };
+    }
+    const auth = payload.overdraftAuthorization;
+    if (
+      !auth ||
+      !auth.authorized ||
+      !EXPENSE_APPROVER_ROLES.includes(String(auth.authorizedBy)) ||
+      auth.reason.trim().length < 5
+    ) {
+      return {
+        ok: false,
+        code: 'BANK_OVERDRAFT_REQUIRES_AUTH',
+        error: `يتجاوز المصروف رصيد البنك المتاح (${formatMinorEgp(availableMinor)}) ويتطلب تصريحاً صريحاً مع سبب موثق.`,
+      };
+    }
+    overdraftAuthorizedBy = String(auth.authorizedBy);
+    overdraftReason = auth.reason.trim();
+    extraAuditEvents.push(
+      makeAuditEvent(
+        overdraftAuthorizedBy,
+        'BANK_OVERDRAFT_AUTHORIZED',
+        'bank',
+        `DEMO ONLY: تصريح استثناء سحب بنكي عند اعتماد المصروف ${entry.reference}`,
+        overdraftReason
+      )
+    );
+  }
+
+  const approvedEntry: ExpenseIncomeEntry = {
+    ...entry,
+    status: 'posted_paid',
+    approvedByRole: approverRole,
+    approvedAt,
+    overdraftAuthorizedBy,
+    overdraftReason,
+  };
+
+  const auditEvent = makeAuditEvent(
+    approverRole,
+    'EXPENSE_APPROVED',
+    entry.id,
+    `DEMO ONLY: اعتماد وترحيل المصروف ${entry.reference} (${formatMinorEgp(amountMinor)}) بعد المراجعة (أُنشئ بواسطة ${entry.createdByRole ?? 'غير محدد'})`
+  );
+
+  return {
+    ok: true,
+    building: {
+      ...building,
+      incomeExpenses: building.incomeExpenses.map((e) =>
+        e.id === entry.id ? approvedEntry : e
+      ),
+      auditLog: [auditEvent, ...extraAuditEvents, ...building.auditLog],
+    },
+    data: approvedEntry,
+  };
+}
+
+/**
+ * EXP-002: Rejects a pending_approval expense with mandatory reason (zero financial impact).
+ */
+export function rejectPendingExpense(
+  building: BuildingData,
+  payload: {
+    entryId: string;
+    approverRole: DemoRole | string;
+    reason: string;
+    rejectedDate?: string;
+  }
+): DomainResult<ExpenseIncomeEntry> {
+  const entry = building.incomeExpenses.find((e) => e.id === payload.entryId);
+  if (!entry) {
+    return {
+      ok: false,
+      code: 'ENTRY_NOT_FOUND',
+      error: 'المصروف المطلوب رفضه غير موجود.',
+    };
+  }
+  if (entry.type !== 'مصروف' || entry.status !== 'pending_approval') {
+    return {
+      ok: false,
+      code: 'ENTRY_NOT_PENDING',
+      error: 'هذا القيد ليس في حالة انتظار الاعتماد.',
+    };
+  }
+
+  const approverRole = String(payload.approverRole);
+  if (!EXPENSE_APPROVER_ROLES.includes(approverRole)) {
+    return {
+      ok: false,
+      code: 'APPROVER_ROLE_DENIED',
+      error: 'فقط رئيس اتحاد الملاك أو أمين الصندوق يملك صلاحية رفض المصروفات المعلقة.',
+    };
+  }
+
+  const reason = payload.reason.trim();
+  if (reason.length < 5) {
+    return {
+      ok: false,
+      code: 'REASON_REQUIRED',
+      error: 'سبب الرفض إلزامي (5 أحرف على الأقل).',
+    };
+  }
+
+  const rejectedAt = payload.rejectedDate?.trim() || getTodayIsoDate();
+  if (!isValidIsoDate(rejectedAt)) {
+    return {
+      ok: false,
+      code: 'INVALID_DATE',
+      error: 'تاريخ الرفض غير صالح (YYYY-MM-DD).',
+    };
+  }
+
+  const rejectedEntry: ExpenseIncomeEntry = {
+    ...entry,
+    status: 'rejected',
+    rejectedByRole: approverRole,
+    rejectedAt,
+    rejectionReason: reason,
+  };
+
+  const auditEvent = makeAuditEvent(
+    approverRole,
+    'EXPENSE_REJECTED',
+    entry.id,
+    `DEMO ONLY: رفض المصروف ${entry.reference} (${formatMinorEgp(resolveAmountMinor(entry.amountEgp, entry.amountMinor))}) بدون أثر مالي`,
+    reason
+  );
+
+  return {
+    ok: true,
+    building: {
+      ...building,
+      incomeExpenses: building.incomeExpenses.map((e) =>
+        e.id === entry.id ? rejectedEntry : e
+      ),
+      auditLog: [auditEvent, ...building.auditLog],
+    },
+    data: rejectedEntry,
+  };
+}
+
+export function updateExpenseApprovalPolicy(
+  building: BuildingData,
+  payload: {
+    enabled: boolean;
+    dualControlThresholdInput: number | string;
+    actorRole: string;
+  }
+): DomainResult<ExpenseApprovalPolicyConfig> {
+  const parsed = parseEgpToMinor(payload.dualControlThresholdInput, {
+    allowZero: true,
+  });
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      code: 'INVALID_THRESHOLD',
+      error: `حد الاعتماد المزدوج غير صالح: ${parsed.error}`,
+    };
+  }
+
+  const nextPolicy: ExpenseApprovalPolicyConfig = {
+    enabled: payload.enabled,
+    dualControlThresholdMinor: parsed.minor,
+  };
+
+  const auditEvent = makeAuditEvent(
+    payload.actorRole,
+    'APPROVAL_POLICY_UPDATED',
+    building.id,
+    `DEMO ONLY: تحديث سياسة اعتماد المصروفات (مفعّلة=${nextPolicy.enabled ? 'نعم' : 'لا'}، حد الاعتماد المزدوج=${formatMinorEgp(nextPolicy.dualControlThresholdMinor)})`
+  );
+
+  return {
+    ok: true,
+    building: {
+      ...building,
+      expenseApprovalPolicy: nextPolicy,
+      auditLog: [auditEvent, ...building.auditLog],
+    },
+    data: nextPolicy,
   };
 }
 
@@ -494,6 +852,16 @@ export function reverseIncomeExpenseEntry(
       ok: false,
       code: 'CANNOT_REVERSE_REVERSAL',
       error: 'لا يمكن عكس قيد عكسي.',
+    };
+  }
+  if (
+    original.status === 'pending_approval' ||
+    original.status === 'rejected'
+  ) {
+    return {
+      ok: false,
+      code: 'CANNOT_REVERSE_UNPOSTED',
+      error: 'لا يمكن عكس قيد غير مرحّل (بانتظار الاعتماد أو مرفوض).',
     };
   }
   if (original.status === 'reversed' || original.reversedByEntryId) {
@@ -695,14 +1063,51 @@ export function approvePaymentSubmission(
     method: sub.method,
     issuedAt,
     issuedBy: payload.issuedBy,
+    allocationManaged: true,
   };
 
-  const auditEvent = makeAuditEvent(
-    payload.issuedBy,
-    'RECEIPT_ISSUED',
-    newReceipt.id,
-    `DEMO ONLY: إصدار إيصال ${receiptNumber} بقيمة ${formatMinorEgp(parsedSubAmount.minor)} للوحدة ${sub.unitId}`
-  );
+  // RCP-003: Deterministic FIFO allocation across unit's open charges (surplus remains in 2100 AdvanceCredit)
+  const unitLedger = computeUnitChargeLedger(building, sub.unitId);
+  let remainingToAllocate = parsedSubAmount.minor;
+  const newAllocations: PaymentAllocationRecord[] = [];
+  for (const row of unitLedger.charges) {
+    if (remainingToAllocate <= 0) break;
+    if (row.remainingMinor <= 0) continue;
+    const applyMinor = Math.min(remainingToAllocate, row.remainingMinor);
+    runNonce += 1;
+    newAllocations.push({
+      id: `alloc-rcp-${Date.now()}-${runNonce}`,
+      source: 'receipt',
+      receiptId: newReceipt.id,
+      chargeId: row.charge.id,
+      unitId: sub.unitId,
+      amountMinor: applyMinor,
+      amountEgp: minorToEgp(applyMinor),
+      allocatedAt: issuedAt,
+    });
+    remainingToAllocate -= applyMinor;
+  }
+
+  const auditEvents: DemoAuditEvent[] = [
+    makeAuditEvent(
+      payload.issuedBy,
+      'RECEIPT_ISSUED',
+      newReceipt.id,
+      `DEMO ONLY: إصدار إيصال ${receiptNumber} بقيمة ${formatMinorEgp(parsedSubAmount.minor)} للوحدة ${sub.unitId}`
+    ),
+  ];
+
+  if (newAllocations.length > 0) {
+    const allocatedTotal = newAllocations.reduce((s, a) => s + a.amountMinor, 0);
+    auditEvents.unshift(
+      makeAuditEvent(
+        payload.issuedBy,
+        'PAYMENT_ALLOCATED',
+        newReceipt.id,
+        `DEMO ONLY: تخصيص FIFO بقيمة ${formatMinorEgp(allocatedTotal)} على ${newAllocations.length} مطالبة (فائض مقدم 2100: ${formatMinorEgp(remainingToAllocate)})`
+      )
+    );
+  }
 
   return {
     ok: true,
@@ -716,9 +1121,352 @@ export function approvePaymentSubmission(
         s.id === sub.id ? { ...s, status: 'معتمد' } : s
       ),
       receipts: [...building.receipts, newReceipt],
-      auditLog: [auditEvent, ...building.auditLog],
+      paymentAllocations: [
+        ...(building.paymentAllocations ?? []),
+        ...newAllocations,
+      ],
+      auditLog: [...auditEvents, ...building.auditLog],
     },
     data: newReceipt,
+  };
+}
+
+/**
+ * RCP-003: Append-only immutable payment receipt reversal.
+ * Preserves the original receipt and monotonic receiptSequences (never reuses numbers),
+ * creates a compensating reversal receipt, and reopens affected charges.
+ */
+export function reverseReceipt(
+  building: BuildingData,
+  payload: {
+    receiptId: string;
+    reason: string;
+    date?: string;
+    actorRole?: string;
+  }
+): DomainResult<{
+  originalReceipt: Receipt;
+  reversalReceipt: Receipt;
+  reversedAllocationIds: string[];
+}> {
+  const original = building.receipts.find((r) => r.id === payload.receiptId);
+  if (!original) {
+    return {
+      ok: false,
+      code: 'RECEIPT_NOT_FOUND',
+      error: 'الإيصال المطلوب عكسه غير موجود.',
+    };
+  }
+  if (original.isReversal) {
+    return {
+      ok: false,
+      code: 'CANNOT_REVERSE_REVERSAL',
+      error: 'لا يمكن عكس إيصال عكسي.',
+    };
+  }
+  if (original.reversedByReceiptId) {
+    return {
+      ok: false,
+      code: 'ALREADY_REVERSED',
+      error: 'تم عكس هذا الإيصال مسبقاً ولا يمكن عكسه مرة أخرى.',
+    };
+  }
+
+  const reason = payload.reason.trim();
+  if (reason.length < 5) {
+    return {
+      ok: false,
+      code: 'REASON_REQUIRED',
+      error: 'سبب عكس الإيصال إلزامي (5 أحرف على الأقل).',
+    };
+  }
+
+  const revDate = payload.date?.trim() || getTodayIsoDate();
+  if (!isValidIsoDate(revDate)) {
+    return {
+      ok: false,
+      code: 'INVALID_DATE',
+      error: 'تاريخ عكس الإيصال غير صالح (YYYY-MM-DD).',
+    };
+  }
+
+  const origMinor = resolveAmountMinor(original.amountEgp, original.amountMinor);
+  const availableMinor = computeAccountDetails(
+    building,
+    original.accountId
+  ).currentBalanceMinor;
+
+  if (
+    origMinor > availableMinor &&
+    (original.accountId !== 'bank' || building.overdraftPolicy.bank === 'block')
+  ) {
+    return {
+      ok: false,
+      code: 'REVERSAL_OVERDRAFT_BLOCKED',
+      error: `لا يمكن عكس الإيصال لأن رصيد حساب ${building.accountMeta[original.accountId].label} المتاح (${formatMinorEgp(availableMinor)}) أقل من قيمة الإيصال (${formatMinorEgp(origMinor)}).`,
+    };
+  }
+
+  const actorRole = payload.actorRole ?? 'أمين الصندوق';
+  runNonce += 1;
+  const reversalId = `rcp-rev-${Date.now()}-${runNonce}`;
+  const reversalReceipt: Receipt = {
+    id: reversalId,
+    receiptNumber: `REV-${original.receiptNumber}`,
+    fiscalYear: revDate.slice(0, 4),
+    submissionId: original.submissionId,
+    unitId: original.unitId,
+    ownerId: original.ownerId,
+    period: original.period,
+    amountMinor: origMinor,
+    amountEgp: minorToEgp(origMinor),
+    accountId: original.accountId,
+    method: original.method,
+    issuedAt: revDate,
+    issuedBy: actorRole,
+    isReversal: true,
+    reversesReceiptId: original.id,
+    reversalReason: reason,
+    reversedAt: revDate,
+    allocationManaged: true,
+  };
+
+  const updatedOriginal: Receipt = {
+    ...original,
+    reversedByReceiptId: reversalId,
+    reversalReason: reason,
+    reversedAt: revDate,
+  };
+
+  // Mark allocations directly tied to the reversed receipt as reversed
+  const reversedAllocationIds: string[] = [];
+  let nextAllocations: PaymentAllocationRecord[] = (
+    building.paymentAllocations ?? []
+  ).map((a) => {
+    if (!a.reversed && a.receiptId === original.id) {
+      reversedAllocationIds.push(a.id);
+      return { ...a, reversed: true, reversedAt: revDate };
+    }
+    return a;
+  });
+
+  // Invariant guard: if advance_credit allocations funded by the reversed overpayment
+  // now exceed the unit's remaining netPaidMinor, reverse excess advance_credit allocations LIFO.
+  const nextReceipts = [
+    ...building.receipts.map((r) =>
+      r.id === original.id ? updatedOriginal : r
+    ),
+    reversalReceipt,
+  ];
+  const unitNetPaidAfter = Math.max(
+    0,
+    nextReceipts
+      .filter((r) => r.unitId === original.unitId)
+      .reduce((sum, r) => {
+        const amt = resolveAmountMinor(r.amountEgp, r.amountMinor);
+        return sum + (r.isReversal ? -amt : amt);
+      }, 0)
+  );
+  const tempBuilding: BuildingData = {
+    ...building,
+    receipts: nextReceipts,
+    paymentAllocations: nextAllocations,
+  };
+  const tempLedger = computeUnitChargeLedger(tempBuilding, original.unitId);
+  if (tempLedger.totalAllocatedMinor > unitNetPaidAfter) {
+    let excess = tempLedger.totalAllocatedMinor - unitNetPaidAfter;
+    const advIdsToReverse = new Set<string>();
+    const unitAdvAllocsLifo = nextAllocations
+      .filter(
+        (a) =>
+          a.unitId === original.unitId &&
+          !a.reversed &&
+          a.source === 'advance_credit'
+      )
+      .reverse();
+    for (const adv of unitAdvAllocsLifo) {
+      if (excess <= 0) break;
+      advIdsToReverse.add(adv.id);
+      reversedAllocationIds.push(adv.id);
+      excess -= adv.amountMinor;
+    }
+    if (advIdsToReverse.size > 0) {
+      nextAllocations = nextAllocations.map((a) =>
+        advIdsToReverse.has(a.id)
+          ? { ...a, reversed: true, reversedAt: revDate }
+          : a
+      );
+    }
+  }
+
+  const auditEvent = makeAuditEvent(
+    actorRole,
+    'RECEIPT_REVERSED',
+    original.id,
+    `DEMO ONLY: عكس إيصال ${original.receiptNumber} (${formatMinorEgp(origMinor)}) بواسطة ${reversalReceipt.receiptNumber} دون إعادة استخدام الرقم التسلسلي`,
+    reason
+  );
+
+  return {
+    ok: true,
+    building: {
+      ...building,
+      receipts: nextReceipts,
+      paymentAllocations: nextAllocations,
+      auditLog: [auditEvent, ...building.auditLog],
+    },
+    data: {
+      originalReceipt: updatedOriginal,
+      reversalReceipt,
+      reversedAllocationIds,
+    },
+  };
+}
+
+/**
+ * BUD-001: Create or update a fiscal-year category budget line in integer minor units.
+ */
+export function upsertBudgetLine(
+  building: BuildingData,
+  payload: {
+    id?: string;
+    fiscalYear: string;
+    category: string;
+    plannedAmountInput: number | string;
+    notes?: string;
+    actorRole?: string;
+  }
+): DomainResult<BudgetLine> {
+  const fiscalYear = payload.fiscalYear.trim();
+  if (!/^\d{4}$/.test(fiscalYear)) {
+    return {
+      ok: false,
+      code: 'INVALID_FISCAL_YEAR',
+      error: 'السنة المالية يجب أن تتكون من 4 أرقام (مثال: 2026).',
+    };
+  }
+
+  const category = payload.category.trim();
+  if (!category) {
+    return {
+      ok: false,
+      code: 'EMPTY_CATEGORY',
+      error: 'فئة الميزانية مطلوبة.',
+    };
+  }
+
+  const parsed = parseEgpToMinor(payload.plannedAmountInput, {
+    allowZero: false,
+  });
+  if (!parsed.ok) {
+    return {
+      ok: false,
+      code: 'INVALID_AMOUNT',
+      error: `مبلغ الميزانية المخطط غير صالح: ${parsed.error}`,
+    };
+  }
+
+  const normalizedCat = category.toLowerCase();
+  const existingLines = building.budgetLines ?? [];
+  const duplicate = existingLines.some(
+    (b) =>
+      b.id !== payload.id &&
+      b.fiscalYear === fiscalYear &&
+      b.category.trim().toLowerCase() === normalizedCat
+  );
+  if (duplicate) {
+    return {
+      ok: false,
+      code: 'DUPLICATE_BUDGET_CATEGORY',
+      error: `بند الميزانية للفئة "${category}" موجود بالفعل للسنة المالية ${fiscalYear}.`,
+    };
+  }
+
+  runNonce += 1;
+  const lineId = payload.id?.trim() || `bud-${fiscalYear}-${Date.now()}-${runNonce}`;
+  const line: BudgetLine = {
+    id: lineId,
+    fiscalYear,
+    category,
+    plannedMinor: parsed.minor,
+    plannedEgp: minorToEgp(parsed.minor),
+    notes: payload.notes?.trim() || undefined,
+  };
+
+  const existsIdx = existingLines.findIndex((b) => b.id === lineId);
+  const nextLines =
+    existsIdx >= 0
+      ? existingLines.map((b, i) => (i === existsIdx ? line : b))
+      : [...existingLines, line];
+
+  const auditEvent = makeAuditEvent(
+    payload.actorRole ?? 'أمين الصندوق',
+    'BUDGET_LINE_SAVED',
+    line.id,
+    `DEMO ONLY: حفظ بند ميزانية "${category}" (${fiscalYear}) بقيمة مخططة ${formatMinorEgp(parsed.minor)}`
+  );
+
+  return {
+    ok: true,
+    building: {
+      ...building,
+      budgetLines: nextLines,
+      auditLog: [auditEvent, ...building.auditLog],
+    },
+    data: line,
+  };
+}
+
+export function deleteBudgetLine(
+  building: BuildingData,
+  payload: {
+    budgetLineId: string;
+    actorRole?: string;
+  }
+): DomainResult<BudgetLine> {
+  const existingLines = building.budgetLines ?? [];
+  const target = existingLines.find((b) => b.id === payload.budgetLineId);
+  if (!target) {
+    return {
+      ok: false,
+      code: 'BUDGET_LINE_NOT_FOUND',
+      error: 'بند الميزانية المطلوب حذفه غير موجود.',
+    };
+  }
+
+  const auditEvent = makeAuditEvent(
+    payload.actorRole ?? 'أمين الصندوق',
+    'BUDGET_LINE_DELETED',
+    target.id,
+    `DEMO ONLY: حذف بند ميزانية "${target.category}" (${target.fiscalYear})`
+  );
+
+  return {
+    ok: true,
+    building: {
+      ...building,
+      budgetLines: existingLines.filter((b) => b.id !== target.id),
+      auditLog: [auditEvent, ...building.auditLog],
+    },
+    data: target,
+  };
+}
+
+export function updateAutoApplyAdvanceCredits(
+  building: BuildingData,
+  enabled: boolean,
+  actorRole: string
+): BuildingData {
+  const auditEvent = makeAuditEvent(
+    actorRole,
+    'AUTO_APPLY_CREDIT_UPDATED',
+    building.id,
+    `DEMO ONLY: تحديث التطبيق التلقائي للأرصدة المقدمة (2100) إلى ${enabled ? 'مفعّل' : 'معطّل'}`
+  );
+  return {
+    ...building,
+    autoApplyAdvanceCredits: enabled,
+    auditLog: [auditEvent, ...building.auditLog],
   };
 }
 

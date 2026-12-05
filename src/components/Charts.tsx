@@ -144,20 +144,31 @@ export interface ExpenseSlice {
 const SLICE_COLORS = ['#0f766e', '#0369a1', '#b45309', '#475569', '#059669', '#64748b'];
 
 export const ExpenseBreakdownChart: React.FC<{
-  entries: Array<{ category: string; amountEgp: number; type: string }>;
+  entries: Array<{
+    category: string;
+    amountEgp: number;
+    amountMinor?: number;
+    type: string;
+    status?: string;
+    isReversal?: boolean;
+  }>;
 }> = ({ entries }) => {
   const [selectedCat, setSelectedCat] = useState<string | null>(null);
-  const grouped = new Map<string, number>();
+  const groupedMinor = new Map<string, number>();
   for (const e of entries) {
     if (e.type !== 'مصروف') continue;
-    grouped.set(e.category, (grouped.get(e.category) ?? 0) + e.amountEgp);
+    if (e.status === 'pending_approval' || e.status === 'rejected') continue;
+    const minor = resolveAmountMinor(e.amountEgp, e.amountMinor);
+    const delta = e.isReversal ? -minor : minor;
+    groupedMinor.set(e.category, (groupedMinor.get(e.category) ?? 0) + delta);
   }
 
-  const slices: ExpenseSlice[] = Array.from(grouped.entries())
+  const slices: ExpenseSlice[] = Array.from(groupedMinor.entries())
+    .filter(([, minor]) => minor > 0)
     .sort((a, b) => b[1] - a[1])
-    .map(([category, amountEgp], idx) => ({
+    .map(([category, amountMinor], idx) => ({
       category,
-      amountEgp,
+      amountEgp: minorToEgp(amountMinor),
       color: SLICE_COLORS[idx % SLICE_COLORS.length],
     }));
 
