@@ -6,14 +6,160 @@ import type {
   Unit,
 } from '../types';
 
-export function formatEgp(amount: number): string {
-  const formatted = new Intl.NumberFormat('en-US', {
+export const OWNERSHIP_SUM_TOLERANCE_PCT = 0.01;
+const CANONICAL_PERIOD_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const ISO_DATE_RE = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/;
+
+export function getTodayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export function isValidIsoDate(value: string): boolean {
+  if (!ISO_DATE_RE.test(value)) return false;
+  const [y, m, d] = value.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+export function isCanonicalPeriod(value: string): boolean {
+  return CANONICAL_PERIOD_RE.test(value);
+}
+
+/**
+ * Exact decimal parser to integer minor units (piasters: 1 EGP = 100 piasters).
+ * Avoids floating-point multiplication drift (e.g., 19.99 * 100).
+ */
+export function parseEgpToMinor(
+  input: string | number,
+  options?: { allowZero?: boolean }
+): { ok: true; minor: number } | { ok: false; error: string } {
+  const allowZero = options?.allowZero ?? false;
+
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input)) {
+      return { ok: false, error: 'المبلغ يجب أن يكون رقماً حقيقياً صالحاً.' };
+    }
+    if (input < 0 || (!allowZero && input === 0)) {
+      return {
+        ok: false,
+        error: allowZero
+          ? 'المبلغ لا يمكن أن يكون سالباً.'
+          : 'المبلغ يجب أن يكون أكبر من صفر.',
+      };
+    }
+    const fixed = input.toFixed(6);
+    const trimmed = fixed.replace(/0+$/, '').replace(/\.$/, '');
+    return parseDecimalStringToMinor(trimmed, allowZero);
+  }
+
+  const raw = String(input ?? '').trim();
+  if (!raw) {
+    return { ok: false, error: 'يرجى إدخال قيمة المبلغ.' };
+  }
+  return parseDecimalStringToMinor(raw, allowZero);
+}
+
+function parseDecimalStringToMinor(
+  raw: string,
+  allowZero: boolean
+): { ok: true; minor: number } | { ok: false; error: string } {
+  if (/^-/.test(raw)) {
+    return {
+      ok: false,
+      error: allowZero
+        ? 'المبلغ لا يمكن أن يكون سالباً.'
+        : 'المبلغ يجب أن يكون أكبر من صفر.',
+    };
+  }
+  const match = /^\+?(\d+)(?:\.(\d+))?$/.exec(raw);
+  if (!match) {
+    return { ok: false, error: 'صيغة المبلغ غير صالحة.' };
+  }
+  const wholeStr = match[1];
+  const fracStr = match[2] ?? '';
+  if (fracStr.length > 2) {
+    return {
+      ok: false,
+      error: 'الحد الأقصى للدقة هو منزلتان عشريتان (قرش = 0.01 ج.م).',
+    };
+  }
+  const whole = Number(wholeStr);
+  const fracPadded = fracStr.padEnd(2, '0');
+  const frac = Number(fracPadded);
+  const minor = whole * 100 + frac;
+
+  if (!Number.isSafeInteger(minor)) {
+    return { ok: false, error: 'المبلغ يتجاوز الحد المسموح به حسابياً.' };
+  }
+  if (!allowZero && minor <= 0) {
+    return { ok: false, error: 'المبلغ يجب أن يكون أكبر من صفر.' };
+  }
+  return { ok: true, minor };
+}
+
+/**
+ * Converts an existing EGP number or optional amountMinor into exact integer minor units.
+ */
+export function resolveAmountMinor(
+  amountEgp: number,
+  amountMinor?: number
+): number {
+  if (typeof amountMinor === 'number' && Number.isSafeInteger(amountMinor)) {
+    return amountMinor;
+  }
+  if (!Number.isFinite(amountEgp)) return 0;
+  return Math.round(amountEgp * 100);
+}
+
+export function minorToEgp(minor: number): number {
+  if (!Number.isSafeInteger(minor)) {
+    throw new Error(`Invalid integer minor amount: ${minor}`);
+  }
+  return minor / 100;
+}
+
+/**
+ * Consistent display formatting from integer minor units (piasters).
+ * Never silently truncates or rounds fractional piasters.
+ */
+export function formatMinorEgp(minor: number): string {
+  if (!Number.isFinite(minor)) return '—';
+  const intMinor = Math.trunc(minor);
+  const isNegative = intMinor < 0;
+  const absMinor = Math.abs(intMinor);
+  const whole = Math.floor(absMinor / 100);
+  const piasters = absMinor % 100;
+  const wholeFormatted = new Intl.NumberFormat('en-US', {
     maximumFractionDigits: 0,
-  }).format(Math.round(amount));
-  return `${formatted} ج.م`;
+  }).format(whole);
+  const sign = isNegative ? '-' : '';
+  if (piasters === 0) {
+    return `${sign}${wholeFormatted} ج.م`;
+  }
+  return `${sign}${wholeFormatted}.${String(piasters).padStart(2, '0')} ج.م`;
+}
+
+export function formatMinorExport(minor: number): string {
+  if (!Number.isFinite(minor)) return '0.00';
+  const intMinor = Math.trunc(minor);
+  const isNegative = intMinor < 0;
+  const absMinor = Math.abs(intMinor);
+  const whole = Math.floor(absMinor / 100);
+  const piasters = absMinor % 100;
+  return `${isNegative ? '-' : ''}${whole}.${String(piasters).padStart(2, '0')}`;
+}
+
+export function formatEgp(amount: number): string {
+  if (!Number.isFinite(amount)) return '—';
+  return formatMinorEgp(Math.round(amount * 100));
 }
 
 export function formatPct(value: number): string {
+  if (!Number.isFinite(value)) return '0.0%';
   return `${value.toFixed(1)}%`;
 }
 
@@ -40,7 +186,10 @@ export interface AccountLedgerRow {
   description: string;
   reference: string;
   amountEgp: number;
+  amountMinor: number;
   runningBalanceEgp: number;
+  runningBalanceMinor: number;
+  isReversal?: boolean;
 }
 
 export function computeAccountDetails(
@@ -48,12 +197,18 @@ export function computeAccountDetails(
   accountId: FinancialAccountId
 ): {
   openingBalance: number;
+  openingBalanceMinor: number;
   totalInflow: number;
+  totalInflowMinor: number;
   totalOutflow: number;
+  totalOutflowMinor: number;
   currentBalance: number;
+  currentBalanceMinor: number;
   rows: AccountLedgerRow[];
 } {
-  const openingBalance = building.openingBalances[accountId] ?? 0;
+  const openingBalanceMinor = resolveAmountMinor(
+    building.openingBalances[accountId] ?? 0
+  );
 
   const rawEvents: Array<{
     id: string;
@@ -62,7 +217,8 @@ export function computeAccountDetails(
     source: string;
     description: string;
     reference: string;
-    amountEgp: number;
+    amountMinor: number;
+    isReversal?: boolean;
   }> = [];
 
   for (const r of building.receipts) {
@@ -75,48 +231,67 @@ export function computeAccountDetails(
       source: 'إيصال سداد وحدة',
       description: `تحصيل وحدة ${unit?.code ?? r.unitId} (${r.period})`,
       reference: r.receiptNumber,
-      amountEgp: r.amountEgp,
+      amountMinor: resolveAmountMinor(r.amountEgp, r.amountMinor),
     });
   }
 
   for (const entry of building.incomeExpenses) {
     if (entry.accountId !== accountId) continue;
+    const isReversal = Boolean(entry.isReversal);
+    // Normal expense => outflow; Reversal of expense => inflow (restores account).
+    // Normal misc income => inflow; Reversal of misc income => outflow.
+    const kind: 'وارد' | 'منصرف' =
+      entry.type === 'إيراد متنوع'
+        ? isReversal
+          ? 'منصرف'
+          : 'وارد'
+        : isReversal
+          ? 'وارد'
+          : 'منصرف';
+
     rawEvents.push({
       id: `ie-${entry.id}`,
       date: entry.date,
-      kind: entry.type === 'إيراد متنوع' ? 'وارد' : 'منصرف',
-      source: entry.category,
+      kind,
+      source: isReversal ? `عكس قيد — ${entry.category}` : entry.category,
       description: entry.description,
       reference: entry.reference,
-      amountEgp: entry.amountEgp,
+      amountMinor: resolveAmountMinor(entry.amountEgp, entry.amountMinor),
+      isReversal,
     });
   }
 
   rawEvents.sort((a, b) => a.date.localeCompare(b.date));
 
-  let running = openingBalance;
-  let totalInflow = 0;
-  let totalOutflow = 0;
+  let runningMinor = openingBalanceMinor;
+  let totalInflowMinor = 0;
+  let totalOutflowMinor = 0;
 
   const rows: AccountLedgerRow[] = rawEvents.map((ev) => {
     if (ev.kind === 'وارد') {
-      running += ev.amountEgp;
-      totalInflow += ev.amountEgp;
+      runningMinor += ev.amountMinor;
+      totalInflowMinor += ev.amountMinor;
     } else {
-      running -= ev.amountEgp;
-      totalOutflow += ev.amountEgp;
+      runningMinor -= ev.amountMinor;
+      totalOutflowMinor += ev.amountMinor;
     }
     return {
       ...ev,
-      runningBalanceEgp: running,
+      amountEgp: minorToEgp(ev.amountMinor),
+      runningBalanceMinor: runningMinor,
+      runningBalanceEgp: minorToEgp(runningMinor),
     };
   });
 
   return {
-    openingBalance,
-    totalInflow,
-    totalOutflow,
-    currentBalance: running,
+    openingBalance: minorToEgp(openingBalanceMinor),
+    openingBalanceMinor,
+    totalInflow: minorToEgp(totalInflowMinor),
+    totalInflowMinor,
+    totalOutflow: minorToEgp(totalOutflowMinor),
+    totalOutflowMinor,
+    currentBalance: minorToEgp(runningMinor),
+    currentBalanceMinor: runningMinor,
     rows: [...rows].reverse(),
   };
 }
@@ -126,9 +301,20 @@ export interface UnitFinancialSummary {
   owner?: Person;
   tenant?: Person;
   totalBilledEgp: number;
+  totalBilledMinor: number;
   totalPaidEgp: number;
+  totalPaidMinor: number;
+  /** Signed net balance: > 0 means receivable/owed; < 0 means advance credit */
   balanceDueEgp: number;
+  balanceDueMinor: number;
+  /** Gross receivable owed by this unit (>= 0, Account 1200) */
+  receivableDueEgp: number;
+  receivableDueMinor: number;
+  /** Advance credit held for this unit (>= 0, Account 2100) */
+  advanceCreditEgp: number;
+  advanceCreditMinor: number;
   pendingSubmissionsEgp: number;
+  pendingSubmissionsMinor: number;
 }
 
 export function computeUnitFinancials(
@@ -143,26 +329,38 @@ export function computeUnitFinancials(
     ? building.people.find((p) => p.id === unit.tenantId)
     : undefined;
 
-  const totalBilledEgp = building.charges
+  const totalBilledMinor = building.charges
     .filter((c) => c.unitId === unit.id)
-    .reduce((sum, c) => sum + c.amountEgp, 0);
+    .reduce((sum, c) => sum + resolveAmountMinor(c.amountEgp, c.amountMinor), 0);
 
-  const totalPaidEgp = building.receipts
+  const totalPaidMinor = building.receipts
     .filter((r) => r.unitId === unit.id)
-    .reduce((sum, r) => sum + r.amountEgp, 0);
+    .reduce((sum, r) => sum + resolveAmountMinor(r.amountEgp, r.amountMinor), 0);
 
-  const pendingSubmissionsEgp = building.paymentSubmissions
+  const pendingSubmissionsMinor = building.paymentSubmissions
     .filter((s) => s.unitId === unit.id && s.status === 'قيد المراجعة')
-    .reduce((sum, s) => sum + s.amountEgp, 0);
+    .reduce((sum, s) => sum + resolveAmountMinor(s.amountEgp, s.amountMinor), 0);
+
+  const balanceDueMinor = totalBilledMinor - totalPaidMinor;
+  const receivableDueMinor = Math.max(0, balanceDueMinor);
+  const advanceCreditMinor = Math.max(0, -balanceDueMinor);
 
   return {
     unit,
     owner,
     tenant,
-    totalBilledEgp,
-    totalPaidEgp,
-    balanceDueEgp: totalBilledEgp - totalPaidEgp,
-    pendingSubmissionsEgp,
+    totalBilledMinor,
+    totalBilledEgp: minorToEgp(totalBilledMinor),
+    totalPaidMinor,
+    totalPaidEgp: minorToEgp(totalPaidMinor),
+    balanceDueMinor,
+    balanceDueEgp: minorToEgp(balanceDueMinor),
+    receivableDueMinor,
+    receivableDueEgp: minorToEgp(receivableDueMinor),
+    advanceCreditMinor,
+    advanceCreditEgp: minorToEgp(advanceCreditMinor),
+    pendingSubmissionsMinor,
+    pendingSubmissionsEgp: minorToEgp(pendingSubmissionsMinor),
   };
 }
 
@@ -170,9 +368,17 @@ export interface OwnerConsolidatedSummary {
   owner: Person;
   units: UnitFinancialSummary[];
   totalBilledEgp: number;
+  totalBilledMinor: number;
   totalPaidEgp: number;
+  totalPaidMinor: number;
   totalBalanceDueEgp: number;
+  totalBalanceDueMinor: number;
+  grossReceivablesEgp: number;
+  grossReceivablesMinor: number;
+  advanceCreditsEgp: number;
+  advanceCreditsMinor: number;
   totalPendingReviewEgp: number;
+  totalPendingReviewMinor: number;
 }
 
 export function computeOwnerConsolidated(
@@ -187,37 +393,92 @@ export function computeOwnerConsolidated(
     .map((u) => computeUnitFinancials(building, u.id))
     .filter((x): x is UnitFinancialSummary => x !== null);
 
+  const totalBilledMinor = ownedUnits.reduce((s, u) => s + u.totalBilledMinor, 0);
+  const totalPaidMinor = ownedUnits.reduce((s, u) => s + u.totalPaidMinor, 0);
+  const totalBalanceDueMinor = ownedUnits.reduce(
+    (s, u) => s + u.balanceDueMinor,
+    0
+  );
+  const grossReceivablesMinor = ownedUnits.reduce(
+    (s, u) => s + u.receivableDueMinor,
+    0
+  );
+  const advanceCreditsMinor = ownedUnits.reduce(
+    (s, u) => s + u.advanceCreditMinor,
+    0
+  );
+  const totalPendingReviewMinor = ownedUnits.reduce(
+    (s, u) => s + u.pendingSubmissionsMinor,
+    0
+  );
+
   return {
     owner,
     units: ownedUnits,
-    totalBilledEgp: ownedUnits.reduce((sum, u) => sum + u.totalBilledEgp, 0),
-    totalPaidEgp: ownedUnits.reduce((sum, u) => sum + u.totalPaidEgp, 0),
-    totalBalanceDueEgp: ownedUnits.reduce((sum, u) => sum + u.balanceDueEgp, 0),
-    totalPendingReviewEgp: ownedUnits.reduce(
-      (sum, u) => sum + u.pendingSubmissionsEgp,
-      0
-    ),
+    totalBilledMinor,
+    totalBilledEgp: minorToEgp(totalBilledMinor),
+    totalPaidMinor,
+    totalPaidEgp: minorToEgp(totalPaidMinor),
+    totalBalanceDueMinor,
+    totalBalanceDueEgp: minorToEgp(totalBalanceDueMinor),
+    grossReceivablesMinor,
+    grossReceivablesEgp: minorToEgp(grossReceivablesMinor),
+    advanceCreditsMinor,
+    advanceCreditsEgp: minorToEgp(advanceCreditsMinor),
+    totalPendingReviewMinor,
+    totalPendingReviewEgp: minorToEgp(totalPendingReviewMinor),
   };
 }
 
 export function computeBuildingSummary(building: BuildingData) {
-  const cash = computeAccountDetails(building, 'cash').currentBalance;
-  const bank = computeAccountDetails(building, 'bank').currentBalance;
-  const reserve = computeAccountDetails(building, 'reserve').currentBalance;
-  const totalLiquidity = cash + bank + reserve;
+  const cashDet = computeAccountDetails(building, 'cash');
+  const bankDet = computeAccountDetails(building, 'bank');
+  const reserveDet = computeAccountDetails(building, 'reserve');
+  const totalLiquidityMinor =
+    cashDet.currentBalanceMinor +
+    bankDet.currentBalanceMinor +
+    reserveDet.currentBalanceMinor;
 
-  const totalBilled = building.charges.reduce((s, c) => s + c.amountEgp, 0);
-  const totalCollected = building.receipts.reduce((s, r) => s + r.amountEgp, 0);
-  const totalArrears = Math.max(0, totalBilled - totalCollected);
-  const collectionRatePct = totalBilled > 0 ? (totalCollected / totalBilled) * 100 : 100;
+  const totalBilledMinor = building.charges.reduce(
+    (s, c) => s + resolveAmountMinor(c.amountEgp, c.amountMinor),
+    0
+  );
+  const totalCollectedMinor = building.receipts.reduce(
+    (s, r) => s + resolveAmountMinor(r.amountEgp, r.amountMinor),
+    0
+  );
 
-  const totalExpenses = building.incomeExpenses
+  // DEF-ACC-008: Calculate Gross Receivables (1200) and Advance Credits (2100) independently.
+  // One unit's advance credit NEVER hides another unit's arrears.
+  let grossReceivablesMinor = 0;
+  let advanceCreditsMinor = 0;
+  for (const unit of building.units) {
+    const uFin = computeUnitFinancials(building, unit.id);
+    if (!uFin) continue;
+    if (uFin.balanceDueMinor > 0) {
+      grossReceivablesMinor += uFin.balanceDueMinor;
+    } else if (uFin.balanceDueMinor < 0) {
+      advanceCreditsMinor += -uFin.balanceDueMinor;
+    }
+  }
+
+  const settledBilledMinor = Math.max(0, totalBilledMinor - grossReceivablesMinor);
+  const collectionRatePct =
+    totalBilledMinor > 0 ? (settledBilledMinor / totalBilledMinor) * 100 : 100;
+
+  const totalExpensesMinor = building.incomeExpenses
     .filter((e) => e.type === 'مصروف')
-    .reduce((s, e) => s + e.amountEgp, 0);
+    .reduce((s, e) => {
+      const amt = resolveAmountMinor(e.amountEgp, e.amountMinor);
+      return s + (e.isReversal ? -amt : amt);
+    }, 0);
 
-  const totalMiscIncome = building.incomeExpenses
+  const totalMiscIncomeMinor = building.incomeExpenses
     .filter((e) => e.type === 'إيراد متنوع')
-    .reduce((s, e) => s + e.amountEgp, 0);
+    .reduce((s, e) => {
+      const amt = resolveAmountMinor(e.amountEgp, e.amountMinor);
+      return s + (e.isReversal ? -amt : amt);
+    }, 0);
 
   const pendingPaymentsCount = building.paymentSubmissions.filter(
     (p) => p.status === 'قيد المراجعة'
@@ -228,69 +489,130 @@ export function computeBuildingSummary(building: BuildingData) {
   ).length;
 
   return {
-    cash,
-    bank,
-    reserve,
-    totalLiquidity,
-    totalBilled,
-    totalCollected,
-    totalArrears,
+    cash: cashDet.currentBalance,
+    cashMinor: cashDet.currentBalanceMinor,
+    bank: bankDet.currentBalance,
+    bankMinor: bankDet.currentBalanceMinor,
+    reserve: reserveDet.currentBalance,
+    reserveMinor: reserveDet.currentBalanceMinor,
+    totalLiquidity: minorToEgp(totalLiquidityMinor),
+    totalLiquidityMinor,
+    totalBilled: minorToEgp(totalBilledMinor),
+    totalBilledMinor,
+    totalCollected: minorToEgp(totalCollectedMinor),
+    totalCollectedMinor,
+    totalArrears: minorToEgp(grossReceivablesMinor),
+    grossReceivablesMinor,
+    totalAdvanceCredits: minorToEgp(advanceCreditsMinor),
+    advanceCreditsMinor,
     collectionRatePct,
-    totalExpenses,
-    totalMiscIncome,
+    totalExpenses: minorToEgp(totalExpensesMinor),
+    totalExpensesMinor,
+    totalMiscIncome: minorToEgp(totalMiscIncomeMinor),
+    totalMiscIncomeMinor,
     pendingPaymentsCount,
     openTicketsCount,
   };
 }
 
+function toCanonicalMonthKey(value: string, fallbackDate?: string): string | null {
+  const candidate = value.trim().slice(0, 7);
+  if (CANONICAL_PERIOD_RE.test(value.trim())) {
+    return value.trim();
+  }
+  if (fallbackDate && CANONICAL_PERIOD_RE.test(fallbackDate.slice(0, 7))) {
+    return fallbackDate.slice(0, 7);
+  }
+  if (CANONICAL_PERIOD_RE.test(candidate)) {
+    return candidate;
+  }
+  return null;
+}
+
+/**
+ * DEF-ACC-009: Strictly uses canonical YYYY-MM keys.
+ * Separates cash transaction dates (receipt.issuedAt, entry.date) from billing-period references (receipt.period).
+ */
 export function computeMonthlyTrends(building: BuildingData) {
-  const periods = Array.from(
-    new Set([
-      ...building.charges.map((c) => c.period),
-      ...building.receipts.map((r) => r.period),
-      ...building.incomeExpenses.map((e) => e.date.slice(0, 7)),
-    ])
-  ).sort();
+  const periodSet = new Set<string>();
 
-  const openingTotal =
-    building.openingBalances.cash +
-    building.openingBalances.bank +
-    building.openingBalances.reserve;
+  for (const c of building.charges) {
+    const key = toCanonicalMonthKey(c.period, c.createdAt);
+    if (key) periodSet.add(key);
+  }
+  for (const r of building.receipts) {
+    // Group cash collections strictly by cash transaction date (issuedAt), NOT multi-month billing period label
+    const key = toCanonicalMonthKey(r.issuedAt.slice(0, 7));
+    if (key) periodSet.add(key);
+  }
+  for (const e of building.incomeExpenses) {
+    const key = toCanonicalMonthKey(e.date.slice(0, 7));
+    if (key) periodSet.add(key);
+  }
 
-  let cumulativeNet = openingTotal;
+  const periods = Array.from(periodSet).sort();
+
+  const openingTotalMinor =
+    resolveAmountMinor(building.openingBalances.cash) +
+    resolveAmountMinor(building.openingBalances.bank) +
+    resolveAmountMinor(building.openingBalances.reserve);
+
+  let cumulativeNetMinor = openingTotalMinor;
 
   return periods.map((period) => {
-    const billed = building.charges
-      .filter((c) => c.period === period)
-      .reduce((s, c) => s + c.amountEgp, 0);
+    const billedMinor = building.charges
+      .filter((c) => toCanonicalMonthKey(c.period, c.createdAt) === period)
+      .reduce((s, c) => s + resolveAmountMinor(c.amountEgp, c.amountMinor), 0);
 
-    const collected = building.receipts
-      .filter((r) => r.period === period)
-      .reduce((s, r) => s + r.amountEgp, 0);
+    const collectedMinor = building.receipts
+      .filter((r) => toCanonicalMonthKey(r.issuedAt.slice(0, 7)) === period)
+      .reduce((s, r) => s + resolveAmountMinor(r.amountEgp, r.amountMinor), 0);
 
-    const miscIncome = building.incomeExpenses
-      .filter((e) => e.date.startsWith(period) && e.type === 'إيراد متنوع')
-      .reduce((s, e) => s + e.amountEgp, 0);
+    const miscIncomeMinor = building.incomeExpenses
+      .filter(
+        (e) =>
+          toCanonicalMonthKey(e.date.slice(0, 7)) === period &&
+          e.type === 'إيراد متنوع'
+      )
+      .reduce((s, e) => {
+        const amt = resolveAmountMinor(e.amountEgp, e.amountMinor);
+        return s + (e.isReversal ? -amt : amt);
+      }, 0);
 
-    const expenses = building.incomeExpenses
-      .filter((e) => e.date.startsWith(period) && e.type === 'مصروف')
-      .reduce((s, e) => s + e.amountEgp, 0);
+    const expensesMinor = building.incomeExpenses
+      .filter(
+        (e) =>
+          toCanonicalMonthKey(e.date.slice(0, 7)) === period &&
+          e.type === 'مصروف'
+      )
+      .reduce((s, e) => {
+        const amt = resolveAmountMinor(e.amountEgp, e.amountMinor);
+        return s + (e.isReversal ? -amt : amt);
+      }, 0);
 
-    cumulativeNet += collected + miscIncome - expenses;
+    cumulativeNetMinor += collectedMinor + miscIncomeMinor - expensesMinor;
 
     return {
       period,
       label: formatArabicMonth(period),
-      billed,
-      collected,
-      expenses,
-      miscIncome,
-      balance: cumulativeNet,
+      billed: minorToEgp(billedMinor),
+      billedMinor,
+      collected: minorToEgp(collectedMinor),
+      collectedMinor,
+      expenses: minorToEgp(expensesMinor),
+      expensesMinor,
+      miscIncome: minorToEgp(miscIncomeMinor),
+      miscIncomeMinor,
+      balance: minorToEgp(cumulativeNetMinor),
+      balanceMinor: cumulativeNetMinor,
     };
   });
 }
 
 export function formatArabicMonth(period: string): string {
+  if (!CANONICAL_PERIOD_RE.test(period)) {
+    return period;
+  }
   const [year, month] = period.split('-');
   const names: Record<string, string> = {
     '01': 'يناير',
@@ -316,61 +638,240 @@ export interface AllocationPreviewRow {
   weightLabel: string;
   sharePct: number;
   amountEgp: number;
+  amountMinor: number;
 }
 
-export function computeAllocationPreview(
+export interface AllocationEvaluation {
+  valid: boolean;
+  canSaveDraft: boolean;
+  errors: string[];
+  rows: AllocationPreviewRow[];
+  nonZeroRows: AllocationPreviewRow[];
+  targetAmountMinor: number;
+  totalAllocatedMinor: number;
+  varianceMinor: number;
+}
+
+/**
+ * Validated, integer minor-unit (piaster) allocation engine.
+ * Fixes DEF-ACC-002, DEF-ACC-005, DEF-ACC-006, and DEF-ACC-011.
+ */
+export function evaluateAllocation(
   building: BuildingData,
   method: AllocationMethod,
-  totalAmountEgp: number,
-  customAmounts: Record<string, number>
-): AllocationPreviewRow[] {
+  totalAmountInput: number | string,
+  customAmounts: Record<string, number | string>,
+  options?: { cycleIndex?: number }
+): AllocationEvaluation {
   const units = building.units;
-  if (units.length === 0) return [];
+  const errors: string[] = [];
+
+  if (units.length === 0) {
+    return {
+      valid: false,
+      canSaveDraft: false,
+      errors: ['لا توجد وحدات مؤهلة للتوزيع في هذا العقار.'],
+      rows: [],
+      nonZeroRows: [],
+      targetAmountMinor: 0,
+      totalAllocatedMinor: 0,
+      varianceMinor: 0,
+    };
+  }
+
+  const parsedTarget = parseEgpToMinor(totalAmountInput, { allowZero: false });
+  if (!parsedTarget.ok) {
+    errors.push(`إجمالي المبلغ المطلوب توزيعه غير صالح: ${parsedTarget.error}`);
+  }
+  const targetAmountMinor = parsedTarget.ok ? parsedTarget.minor : 0;
 
   if (method === 'custom') {
-    const totalCustom = units.reduce(
-      (s, u) => s + Math.max(0, Math.round(customAmounts[u.id] ?? 0)),
-      0
-    );
-    return units.map((u) => {
+    let totalAllocatedMinor = 0;
+    let hasInvalidCustomEntry = false;
+    const rows: AllocationPreviewRow[] = [];
+
+    for (const u of units) {
       const owner = building.people.find((p) => p.id === u.ownerId);
-      const amt = Math.max(0, Math.round(customAmounts[u.id] ?? 0));
-      return {
+      const rawVal = customAmounts[u.id];
+      const isBlank = rawVal === undefined || rawVal === '';
+      const parsed = isBlank
+        ? ({ ok: true as const, minor: 0 })
+        : parseEgpToMinor(rawVal, { allowZero: true });
+
+      if (!parsed.ok) {
+        hasInvalidCustomEntry = true;
+        errors.push(`قيمة غير صالحة للوحدة ${u.code}: ${parsed.error}`);
+      }
+      const amtMinor = parsed.ok ? parsed.minor : 0;
+      totalAllocatedMinor += amtMinor;
+      rows.push({
         unitId: u.id,
         unitCode: u.code,
         ownerName: owner?.name ?? 'غير محدد',
         weightLabel: 'مبلغ يدوي',
-        sharePct: totalCustom > 0 ? (amt / totalCustom) * 100 : 0,
-        amountEgp: amt,
-      };
-    });
+        sharePct: 0,
+        amountMinor: amtMinor,
+        amountEgp: minorToEgp(amtMinor),
+      });
+    }
+
+    for (const row of rows) {
+      row.sharePct =
+        totalAllocatedMinor > 0
+          ? (row.amountMinor / totalAllocatedMinor) * 100
+          : 0;
+    }
+
+    const nonZeroRows = rows.filter((r) => r.amountMinor > 0);
+    const varianceMinor = targetAmountMinor - totalAllocatedMinor;
+
+    if (parsedTarget.ok && varianceMinor !== 0) {
+      errors.push(
+        varianceMinor > 0
+          ? `التوزيع المخصص غير مكتمل: يتبقى ${formatMinorEgp(varianceMinor)} للوصول إلى الإجمالي المستهدف (${formatMinorEgp(targetAmountMinor)}). يمكنك حفظه كمسودة لحين استكماله.`
+          : `التوزيع المخصص يتجاوز الإجمالي المستهدف بمقدار ${formatMinorEgp(-varianceMinor)} (الإجمالي المدخل ${formatMinorEgp(totalAllocatedMinor)} مقابل المستهدف ${formatMinorEgp(targetAmountMinor)}).`
+      );
+    }
+
+    if (nonZeroRows.length === 0) {
+      errors.push('يجب تخصيص مبلغ أكبر من صفر لوحدة واحدة على الأقل قبل الترحيل.');
+    }
+
+    return {
+      valid: errors.length === 0,
+      canSaveDraft: !hasInvalidCustomEntry && parsedTarget.ok,
+      errors,
+      rows,
+      nonZeroRows,
+      targetAmountMinor,
+      totalAllocatedMinor,
+      varianceMinor,
+    };
   }
 
-  const cleanTotal = Math.max(0, Math.round(totalAmountEgp));
-  const weights = units.map((u) => {
-    if (method === 'equal') return 1;
-    if (method === 'area') return Math.max(1, u.areaSqm);
-    if (method === 'ownership') return Math.max(0.1, u.ownershipSharePct);
-    // 'actual': weight proportionally by unit area & occupancy factor
-    return u.status === 'شاغرة' ? u.areaSqm * 0.7 : u.areaSqm;
+  // Non-custom methods: validate unit weights strictly (DEF-ACC-006)
+  if (method === 'area' || method === 'actual') {
+    const invalidUnits = units.filter(
+      (u) => !Number.isFinite(u.areaSqm) || u.areaSqm <= 0
+    );
+    if (invalidUnits.length > 0) {
+      errors.push(
+        `لا يمكن التوزيع حسب المساحة لوجود وحدات بمساحة غير صالحة (<= 0 م²): ${invalidUnits.map((u) => u.code).join('، ')}.`
+      );
+    }
+  }
+
+  if (method === 'ownership') {
+    const invalidPctUnits = units.filter(
+      (u) =>
+        !Number.isFinite(u.ownershipSharePct) ||
+        u.ownershipSharePct <= 0 ||
+        u.ownershipSharePct > 100
+    );
+    if (invalidPctUnits.length > 0) {
+      errors.push(
+        `لا يمكن التوزيع حسب نسبة الملكية لوجود نسب غير صالحة (<= 0% أو > 100%): ${invalidPctUnits.map((u) => u.code).join('، ')}.`
+      );
+    }
+    const ownershipSum = units.reduce(
+      (s, u) => s + (Number.isFinite(u.ownershipSharePct) ? u.ownershipSharePct : 0),
+      0
+    );
+    if (Math.abs(ownershipSum - 100) > OWNERSHIP_SUM_TOLERANCE_PCT) {
+      errors.push(
+        `مجموع نسب الملكية يساوي ${ownershipSum.toFixed(2)}% ويجب أن يساوي 100% (بهامش ±${OWNERSHIP_SUM_TOLERANCE_PCT}%).`
+      );
+    }
+  }
+
+  if (errors.length > 0) {
+    return {
+      valid: false,
+      canSaveDraft: false,
+      errors,
+      rows: [],
+      nonZeroRows: [],
+      targetAmountMinor,
+      totalAllocatedMinor: 0,
+      varianceMinor: targetAmountMinor,
+    };
+  }
+
+  // Compute exact integer scaled weights (BigInt-safe)
+  const scaledWeights: bigint[] = units.map((u) => {
+    if (method === 'equal') return 1n;
+    if (method === 'area') return BigInt(Math.round(u.areaSqm * 100));
+    if (method === 'ownership') return BigInt(Math.round(u.ownershipSharePct * 100));
+    // 'actual': occupied = 1.0x area, vacant = 0.7x area
+    const factor = u.status === 'شاغرة' ? 70 : 100;
+    return BigInt(Math.round(u.areaSqm * factor));
   });
 
-  const weightSum = weights.reduce((a, b) => a + b, 0);
-  const rawAllocations = weights.map((w) => (cleanTotal * w) / weightSum);
-  const floored = rawAllocations.map((v) => Math.floor(v));
-  let remainder = cleanTotal - floored.reduce((a, b) => a + b, 0);
-
-  // Largest remainder distribution so sum matches totalAmountEgp exactly
-  const order = rawAllocations
-    .map((v, idx) => ({ idx, frac: v - floored[idx] }))
-    .sort((a, b) => b.frac - a.frac);
-
-  for (let i = 0; i < remainder; i++) {
-    floored[order[i % order.length].idx] += 1;
+  const weightSum = scaledWeights.reduce((acc, w) => acc + w, 0n);
+  if (weightSum <= 0n) {
+    return {
+      valid: false,
+      canSaveDraft: false,
+      errors: ['مجموع أوزان التوزيع غير صالح.'],
+      rows: [],
+      nonZeroRows: [],
+      targetAmountMinor,
+      totalAllocatedMinor: 0,
+      varianceMinor: targetAmountMinor,
+    };
   }
 
-  return units.map((u, i) => {
+  // DEF-ACC-011: Exact Hamilton / Largest Remainder in integer minor units (piasters)
+  // with deterministic cycle-rotated sorted unitCode tie-breaking.
+  const totalBig = BigInt(targetAmountMinor);
+  const quotients: number[] = [];
+  const exactRemainders: bigint[] = [];
+  let flooredSum = 0;
+
+  for (let i = 0; i < units.length; i++) {
+    const numerator = totalBig * scaledWeights[i];
+    const q = Number(numerator / weightSum);
+    const rem = numerator % weightSum;
+    quotients.push(q);
+    exactRemainders.push(rem);
+    flooredSum += q;
+  }
+
+  const remainderMinor = targetAmountMinor - flooredSum;
+
+  const sortedCodes = [...units]
+    .map((u) => u.code)
+    .sort((a, b) => a.localeCompare(b, 'en'));
+  const n = units.length;
+  const cycleIndex = options?.cycleIndex ?? building.assessmentRuns.length;
+  const rotation = n > 0 ? ((cycleIndex % n) + n) % n : 0;
+
+  const tieRankByIndex = units.map((u) => {
+    const baseRank = sortedCodes.indexOf(u.code);
+    return (baseRank - rotation + n) % n;
+  });
+
+  const order = units
+    .map((_, idx) => ({
+      idx,
+      rem: exactRemainders[idx],
+      tieRank: tieRankByIndex[idx],
+    }))
+    .sort((a, b) => {
+      if (a.rem !== b.rem) {
+        return b.rem > a.rem ? 1 : -1;
+      }
+      return a.tieRank - b.tieRank;
+    });
+
+  const allocatedMinors = [...quotients];
+  for (let i = 0; i < remainderMinor; i++) {
+    allocatedMinors[order[i].idx] += 1;
+  }
+
+  const rows: AllocationPreviewRow[] = units.map((u, i) => {
     const owner = building.people.find((p) => p.id === u.ownerId);
+    const weightedSqm = u.status === 'شاغرة' ? +(u.areaSqm * 0.7).toFixed(2) : u.areaSqm;
     const weightLabel =
       method === 'equal'
         ? '1 حصة متساوية'
@@ -378,14 +879,54 @@ export function computeAllocationPreview(
           ? `${u.areaSqm} م²`
           : method === 'ownership'
             ? `${u.ownershipSharePct.toFixed(1)}%`
-            : `${u.areaSqm} م² (${u.status})`;
+            : `${u.areaSqm} م² (${u.status} · وزن ${weightedSqm} م²)`;
+    const sharePct =
+      (Number(scaledWeights[i]) / Number(weightSum)) * 100;
     return {
       unitId: u.id,
       unitCode: u.code,
       ownerName: owner?.name ?? 'غير محدد',
       weightLabel,
-      sharePct: (weights[i] / weightSum) * 100,
-      amountEgp: floored[i],
+      sharePct,
+      amountMinor: allocatedMinors[i],
+      amountEgp: minorToEgp(allocatedMinors[i]),
     };
   });
+
+  const totalAllocatedMinor = rows.reduce((s, r) => s + r.amountMinor, 0);
+  const nonZeroRows = rows.filter((r) => r.amountMinor > 0);
+
+  return {
+    valid: totalAllocatedMinor === targetAmountMinor && nonZeroRows.length > 0,
+    canSaveDraft: false,
+    errors:
+      totalAllocatedMinor === targetAmountMinor
+        ? []
+        : ['فشل التحقق من حفظ إجمالي التوزيع بالقروش.'],
+    rows,
+    nonZeroRows,
+    targetAmountMinor,
+    totalAllocatedMinor,
+    varianceMinor: targetAmountMinor - totalAllocatedMinor,
+  };
+}
+
+/**
+ * Compatibility helper returning preview rows when valid (or empty array on invalid non-custom input).
+ */
+export function computeAllocationPreview(
+  building: BuildingData,
+  method: AllocationMethod,
+  totalAmountEgp: number,
+  customAmounts: Record<string, number>,
+  options?: { cycleIndex?: number }
+): AllocationPreviewRow[] {
+  const result = evaluateAllocation(
+    building,
+    method,
+    totalAmountEgp,
+    customAmounts,
+    options
+  );
+  return result.rows;
 }

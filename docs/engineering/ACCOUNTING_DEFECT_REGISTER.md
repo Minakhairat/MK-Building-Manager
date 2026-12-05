@@ -169,3 +169,52 @@
 - **Reconciled Specifications:** Updated expected behavior definitions for `DEF-ACC-001` (`assessmentRunId`), `DEF-ACC-002` (integer minor-unit lifecycle), `DEF-ACC-003` (cash block vs owner-configurable bank overdraft policy), `DEF-ACC-004` (persistent monotonic building/fiscal-year receipt sequence with non-reuse), `DEF-ACC-005` (draft vs exact-reconciled posting & zero-charge prohibition), `DEF-ACC-007` (strict separation from missing `EXP-002` approval feature), and `DEF-ACC-008` (independent Gross Receivables & `2100 Advance Credits`).
 - **Code Protection:** Zero application source files or config files modified in Phase B.1; Phase C has **NOT** started.
 
+---
+
+## 6. Phase C — DEMO Accounting Defect Repairs & Verification Addendum (2026-12-05)
+
+**Phase C Target Workspace:** `/tmp/mk-building-manager-preview/` (isolated clone of `/app/applet/` created exclusively for Phase C repairs)  
+**Protected Workspace Status:** `/app/applet/` (`23/23` files) **100% UNMODIFIED** (SHA-256 verified against `/tmp/mk-phase-c-protected-before.sha256`); `/tmp/mk-poc-sandbox/` does not exist and was never touched.  
+**Cloud / External Services:** Zero Firebase, GCP, IAM, billing, or live deployment operations performed.  
+**Phase C Automated Suite:** `/tmp/mk-building-manager-preview/tests/phase_c_regression.test.ts` (`26/26 PASS`, `0 FAIL`)  
+**Phase C Raw Evidence:** `/tmp/mk-building-manager-preview/tests/phase_c_raw_evidence.json` (SHA-256: `46187bcc9e0e9fe21d87536308030de4df7dcbe12bc2ff54075cb88d1d00f707`)
+
+> **NON-PRODUCTION & PROMOTION NOTICE:** All 12 defects below are **FIXED & VERIFIED (DEMO-ONLY)** inside `/tmp/mk-building-manager-preview/` only. Because `/app/applet/` was strictly protected during Phase C, those repairs have **NOT** yet been promoted into `/app/applet/`. Passing DEMO tests do **NOT** constitute backend, security, concurrency, Firestore rules, or production acceptance.
+
+### 6.1 Phase C Before / After Defect Closure Matrix
+
+| Defect ID | Phase B/B.1 Status | Phase C Status (`/tmp/mk-building-manager-preview/`) | Phase C Fix Summary | Verification Evidence |
+|---|---|---|---|---|
+| `DEF-ACC-001` | `OPEN` | **FIXED & VERIFIED (DEMO-ONLY)** | Added unique `assessmentRunId` per assessment operation (`generateAssessmentRunId`) enforced in `applyAssessmentRun` & UI double-submit guard + "بدء مطالبة جديدة" action; distinct runs sharing `(title, period)` remain supported. | `REG-001`, `E2E-001` (`PASS`) |
+| `DEF-ACC-002` | `OPEN` | **FIXED & VERIFIED (DEMO-ONLY)** | Implemented integer minor-unit (piaster) lifecycle (`parseEgpToMinor`, `resolveAmountMinor`, `minorToEgp`, `formatMinorEgp`, `formatMinorExport`); rejects `0`, negatives, `NaN`, `Infinity`, and `> 2` decimals without silent clamping. | `REG-002`, `ALLOC-001..005`, `E2E-001..002` (`PASS`) |
+| `DEF-ACC-003` | `OPEN` | **FIXED & VERIFIED (DEMO-ONLY)** | Physical cash (`cash`) & reserve (`reserve`) overdrafts unconditionally blocked (`CASH_OVERDRAFT_BLOCKED`, `RESERVE_OVERDRAFT_BLOCKED`); bank (`bank`) policy configurable in Settings (`block` default vs `warn_with_authorization` requiring authorized role `رئيس اتحاد الملاك` / `أمين الصندوق`, explicit authorization, mandatory reason, and audit event). | `REG-003`, `EXP-004B`, `E2E-002` (`PASS`) |
+| `DEF-ACC-004` | `OPEN` | **FIXED & VERIFIED (DEMO-ONLY)** | Persistent per-building, per-fiscal-year monotonic counter (`receiptPrefix`, `receiptSeqPad`, `receiptSequences`) in `approvePaymentSubmission`; never uses `receipts.length`, never reuses numbers after deletion, handles fiscal year rollover (`MK-2027-0001`), preserves Building 2 prefix (`YZ-2026-105`). | `REG-004`, `E2E-001` (`PASS`) |
+| `DEF-ACC-005` | `OPEN` | **FIXED & VERIFIED (DEMO-ONLY)** | `evaluateAllocation` + `saveCustomAllocationDraft` allow saving incomplete custom allocations as drafts without ledger mutation; posting blocks unless `varianceMinor === 0`; only `nonZeroRows` are posted (zero `0`-value charges); `useEffect` syncs state on `building.id` / unit roster changes. | `ALLOC-005`, `ALLOC-007` (`PASS`) |
+| `DEF-ACC-006` | `OPEN` | **FIXED & VERIFIED (DEMO-ONLY)** | Rejects missing/zero/negative `areaSqm`, zero eligible units, non-finite/non-positive amounts, and `ownershipSharePct` sums outside `100% ± 0.01%` (`OWNERSHIP_SUM_TOLERANCE_PCT`). | `EDGE-004`, `EDGE-005`, `EDGE-006` (`PASS`) |
+| `DEF-ACC-007` | `OPEN` | **FIXED & VERIFIED (DEMO-ONLY)** | Removed `handleUpdateIncomeExpense` and UI edit button on posted entries; `attemptEditPostedIncomeExpense()` returns `POSTED_ENTRY_IMMUTABLE`; added DEMO reversal/adjustment workflow (`reverseIncomeExpenseEntry`) preserving original entry, restoring account balances & netting expenses/misc income cleanly without cross-inflating totals, blocking double reversals and reversal-induced cash overdrafts. | `EXP-004`, `EXP-004B`, `E2E-002`, `DEF-ACC-012-STATIC` (`PASS`) |
+| `DEF-ACC-008` | `OPEN` | **FIXED & VERIFIED (DEMO-ONLY)** | `computeBuildingSummary`, `computeUnitFinancials`, and `computeOwnerConsolidated` compute Gross Receivables (`1200`: `∑ max(0, unitBalanceMinor)`) and Advance Credits (`2100`: `∑ max(0, -unitBalanceMinor)`) independently; surfaced in Dashboard, Reports, and Statements. | `DEF-ACC-008-REG`, `STMT-001..003` (`PASS`) |
+| `DEF-ACC-009` | `OPEN` | **FIXED & VERIFIED (DEMO-ONLY)** | `computeMonthlyTrends` strictly keys on canonical `YYYY-MM` and groups receipts by cash date (`r.issuedAt.slice(0, 7)`) instead of multi-month `r.period` strings. | `RPT-001`, `E2E-001` (`PASS`) |
+| `DEF-ACC-010` | `OPEN` | **FIXED & VERIFIED (DEMO-ONLY)** | `addUnitToBuilding` & `updateUnitInBuilding` enforce case-insensitive trimmed unique `unit.code` per building (`DUPLICATE_UNIT_CODE`) and strict validation of area, ownership %, and monthly dues (removing silent clamping in `UnitsScreen`). | `EDGE-007` (`PASS`) |
+| `DEF-ACC-011` | `OPEN` | **FIXED & VERIFIED (DEMO-ONLY)** | Implemented BigInt Hamilton / largest-remainder allocation in integer piasters with deterministic cycle-rotating `unitCode` tie-breaker (`assessmentRuns.length % n`), eliminating permanent index-0 bias. | `EDGE-008`, `ALLOC-001..004` (`PASS`) |
+| `DEF-ACC-012` | `OPEN` | **FIXED & VERIFIED (STATIC / DEMO-ONLY; `RPT-002` Physical Print `NOT RUN`)** | Replaced all hardcoded `'2026-12-04'` operational dates with dynamic `getTodayIsoDate()` + user-selectable date inputs; added `@media print` CSS rules for `.print-modal-backdrop` and `.print-modal-content` in `src/index.css` and applied them in receipt & report preview modals. Physical browser print rendering remains `NOT RUN` in headless Linux. | `DEF-ACC-012-STATIC` (`PASS`); `RPT-002` (`NOT RUN`) |
+
+### 6.2 Remaining Out-of-Scope / Unimplemented Capabilities (Unchanged)
+
+- `EXP-002` (Expense approval & dual-control workflow) — remains **`BLOCKED`** (not implemented in DEMO).
+- `BUD-001` (Planned vs actual budget & variance) — remains **`BLOCKED`** (not implemented in DEMO).
+- `RCP-003` (Payment reversals & per-charge `PaymentAllocation`) — remains **`BLOCKED`** (not implemented in DEMO).
+- `RPT-003` (Real downloadable PDF / Excel / CSV export) — remains **`BLOCKED`** (not implemented in DEMO).
+- `RPT-002` (Physical browser print rendering) — remains **`NOT RUN`** (headless container limitation).
+- `PROD-001` (Backend concurrency, Firestore rules, Auth, cloud persistence) — remains **`NOT APPLICABLE`**.
+
+### 6.3 User-Approved Promotion into `/app/applet/` (2026-12-05)
+
+- **Authorization:** User explicitly approved Option 1 (`موافق ، الاختيار الاول`) to promote all 12 verified Phase C DEMO repairs from `/tmp/mk-building-manager-preview/src/` into `/app/applet/src/` so they are active in the live preview and GitHub Pages build.
+- **Post-Promotion Verification (`/app/applet/`):**
+  - All 12 promoted source files verified byte-identical (SHA-256 matched 12/12 against `/tmp/mk-building-manager-preview/src/`).
+  - Promoted automated suite (`tests/phase_c_regression.test.ts`, SHA-256: `c9812c32218bdcca75ea7513ae52c754af389d40410112b46b522f95efa5f435`): **`26 / 26 PASS` (`0 FAIL`)**; raw evidence at `/tmp/mk-accounting-phase-c-promoted/phase_c_promoted_evidence.json` (SHA-256: `a749152f75ac7d568b3070a42a508f462c0c0e58d8ab8ed81902b21ab4c4d383`).
+  - `DEF-ACC-001` through `DEF-ACC-012` are now **`FIXED & VERIFIED (DEMO-ONLY — Promoted in /app/applet/)`**.
+  - Scope boundary unchanged: DEMO / NON-PRODUCTION only; zero cloud/Firebase/production actions performed.
+
+
+

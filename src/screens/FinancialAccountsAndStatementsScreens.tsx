@@ -269,6 +269,11 @@ export const OwnerStatementScreen: React.FC<{
               >
                 {formatEgp(consolidated.totalBalanceDueEgp)}
               </div>
+              {consolidated.advanceCreditsEgp > 0 && (
+                <div className="text-[11px] text-teal-700 mt-0.5 font-mono-num">
+                  دفعات مقدمة (2100): {formatEgp(consolidated.advanceCreditsEgp)} · مستحق إجمالي (1200): {formatEgp(consolidated.grossReceivablesEgp)}
+                </div>
+              )}
               {consolidated.totalPendingReviewEgp > 0 && (
                 <div className="text-[11px] text-slate-500 mt-0.5 font-mono-num">
                   طلبات سداد قيد المراجعة: {formatEgp(consolidated.totalPendingReviewEgp)}
@@ -495,6 +500,11 @@ export const UnitStatementScreen: React.FC<{
               >
                 {formatEgp(summary.balanceDueEgp)}
               </div>
+              {summary.advanceCreditEgp > 0 && (
+                <div className="text-[11px] text-teal-700 mt-0.5 font-mono-num">
+                  رصيد دائن / دفعة مقدمة (2100): {formatEgp(summary.advanceCreditEgp)}
+                </div>
+              )}
             </div>
           </div>
 

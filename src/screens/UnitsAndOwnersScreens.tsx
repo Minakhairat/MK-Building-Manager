@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Plus, Search } from 'lucide-react';
 import type { BuildingData, Person, Unit, UnitStatus, UnitType } from '../types';
+import type { ActionOutcome } from '../App';
 import {
   computeOwnerConsolidated,
   computeUnitFinancials,
@@ -9,8 +10,8 @@ import {
 
 export const UnitsScreen: React.FC<{
   building: BuildingData;
-  onAddUnit: (unit: Omit<Unit, 'id'>) => void;
-  onUpdateUnit: (unit: Unit) => void;
+  onAddUnit: (unit: Omit<Unit, 'id'>) => ActionOutcome;
+  onUpdateUnit: (unit: Unit) => ActionOutcome;
   onOpenUnitStatement: (unitId: string) => void;
   onOpenOwnerStatement: (ownerId: string) => void;
 }> = ({
@@ -31,22 +32,30 @@ export const UnitsScreen: React.FC<{
   const [code, setCode] = useState('');
   const [floor, setFloor] = useState('الأول');
   const [type, setType] = useState<UnitType>('سكني');
-  const [areaSqm, setAreaSqm] = useState(150);
-  const [ownershipSharePct, setOwnershipSharePct] = useState(10);
+  const [areaSqm, setAreaSqm] = useState('150');
+  const [ownershipSharePct, setOwnershipSharePct] = useState('10');
   const [ownerId, setOwnerId] = useState(building.people[0]?.id ?? '');
   const [status, setStatus] = useState<UnitStatus>('مشغولة بالمالك');
-  const [monthlyBaseDuesEgp, setMonthlyBaseDuesEgp] = useState(1500);
+  const [monthlyBaseDuesEgp, setMonthlyBaseDuesEgp] = useState('1500');
+  const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedUnitId(building.units[0]?.id ?? '');
+    setOwnerId(building.people[0]?.id ?? '');
+    setFormError(null);
+  }, [building.id]);
 
   const openAddModal = () => {
     setEditingUnit(null);
     setCode('');
     setFloor('الرابع');
     setType('سكني');
-    setAreaSqm(160);
-    setOwnershipSharePct(8.5);
+    setAreaSqm('160');
+    setOwnershipSharePct('8.5');
     setOwnerId(building.people[0]?.id ?? '');
     setStatus('مشغولة بالمالك');
-    setMonthlyBaseDuesEgp(1600);
+    setMonthlyBaseDuesEgp('1600');
+    setFormError(null);
     setModalOpen(true);
   };
 
@@ -55,31 +64,34 @@ export const UnitsScreen: React.FC<{
     setCode(u.code);
     setFloor(u.floor);
     setType(u.type);
-    setAreaSqm(u.areaSqm);
-    setOwnershipSharePct(u.ownershipSharePct);
+    setAreaSqm(String(u.areaSqm));
+    setOwnershipSharePct(String(u.ownershipSharePct));
     setOwnerId(u.ownerId);
     setStatus(u.status);
-    setMonthlyBaseDuesEgp(u.monthlyBaseDuesEgp);
+    setMonthlyBaseDuesEgp(String(u.monthlyBaseDuesEgp));
+    setFormError(null);
     setModalOpen(true);
   };
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!code.trim()) return;
+    setFormError(null);
     const payload: Omit<Unit, 'id'> = {
       code: code.trim(),
       floor: floor.trim() || 'الأول',
       type,
-      areaSqm: Math.max(20, Number(areaSqm) || 100),
-      ownershipSharePct: Math.max(0.5, Number(ownershipSharePct) || 5),
+      areaSqm: Number(areaSqm),
+      ownershipSharePct: Number(ownershipSharePct),
       ownerId: ownerId || building.people[0]?.id || '',
       status,
-      monthlyBaseDuesEgp: Math.max(100, Number(monthlyBaseDuesEgp) || 1000),
+      monthlyBaseDuesEgp: Number(monthlyBaseDuesEgp),
     };
-    if (editingUnit) {
-      onUpdateUnit({ ...editingUnit, ...payload });
-    } else {
-      onAddUnit(payload);
+    const outcome = editingUnit
+      ? onUpdateUnit({ ...editingUnit, ...payload })
+      : onAddUnit(payload);
+    if (!outcome.ok) {
+      setFormError(outcome.error ?? 'تعذر حفظ بيانات الوحدة.');
+      return;
     }
     setModalOpen(false);
   };
@@ -336,6 +348,11 @@ export const UnitsScreen: React.FC<{
             <h2 className="font-display text-lg font-bold text-slate-900">
               {editingUnit ? `تعديل الوحدة ${editingUnit.code}` : 'إضافة وحدة جديدة'}
             </h2>
+            {formError && (
+              <div className="px-3 py-2 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
+                {formError}
+              </div>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
               <label className="space-y-1">
                 <span className="text-slate-600">رمز الوحدة</span>
@@ -385,9 +402,9 @@ export const UnitsScreen: React.FC<{
                 <span className="text-slate-600">المساحة (م²)</span>
                 <input
                   type="number"
-                  min={20}
+                  step="0.01"
                   value={areaSqm}
-                  onChange={(e) => setAreaSqm(Number(e.target.value))}
+                  onChange={(e) => setAreaSqm(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
                 />
               </label>
@@ -395,9 +412,9 @@ export const UnitsScreen: React.FC<{
                 <span className="text-slate-600">نسبة الملكية (%)</span>
                 <input
                   type="number"
-                  step="0.1"
+                  step="0.01"
                   value={ownershipSharePct}
-                  onChange={(e) => setOwnershipSharePct(Number(e.target.value))}
+                  onChange={(e) => setOwnershipSharePct(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
                 />
               </label>
@@ -421,9 +438,9 @@ export const UnitsScreen: React.FC<{
                 <span className="text-slate-600">الاشتراك الشهري (ج.م)</span>
                 <input
                   type="number"
-                  min={100}
+                  step="0.01"
                   value={monthlyBaseDuesEgp}
-                  onChange={(e) => setMonthlyBaseDuesEgp(Number(e.target.value))}
+                  onChange={(e) => setMonthlyBaseDuesEgp(e.target.value)}
                   className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm font-mono-num"
                 />
               </label>

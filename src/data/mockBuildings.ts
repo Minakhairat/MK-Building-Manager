@@ -12,6 +12,10 @@ export const INITIAL_BUILDINGS: BuildingData[] = [
     builtYear: 2019,
     currency: 'EGP',
     defaultAllocationMethod: 'area',
+    receiptPrefix: 'MK',
+    receiptSeqPad: 4,
+    receiptSequences: { '2026': 1008 },
+    overdraftPolicy: { cash: 'block', bank: 'block', reserve: 'block' },
     openingBalances: {
       cash: 14500,
       bank: 118000,
@@ -298,6 +302,8 @@ export const INITIAL_BUILDINGS: BuildingData[] = [
       { id: 'rcp-25', receiptNumber: 'MK-2026-1007', unitId: 'u-b101', ownerId: 'p-tariq', period: '2026-11', amountEgp: 4000, accountId: 'bank', method: 'تحويل بنكي', issuedAt: '2026-11-08', issuedBy: 'أمين الصندوق (تجريبي)' },
       { id: 'rcp-26', receiptNumber: 'MK-2026-1008', unitId: 'u-c001', ownerId: 'p-nadia', period: '2026-12', amountEgp: 7250, accountId: 'bank', method: 'إنستاباي', issuedAt: '2026-12-03', issuedBy: 'أمين الصندوق (تجريبي)' },
     ],
+    assessmentRuns: [],
+    assessmentDrafts: [],
     paymentSubmissions: [
       {
         id: 'sub-1',
@@ -351,6 +357,7 @@ export const INITIAL_BUILDINGS: BuildingData[] = [
       { id: 'ie-9', type: 'مصروف', category: 'صيانة عامة', description: 'إصلاح موتور رفع المياه الرئيسي + بلف عدم ارتجاع', amountEgp: 2950, date: '2026-12-02', accountId: 'cash', supplierName: 'ورشة المهندس للأعمال الميكانيكية', reference: 'EXP-2026-121' },
       { id: 'ie-10', type: 'إيراد متنوع', category: 'غرامة تشوينات', description: 'رسوم إشغال ممر خلفي مؤقت لنقل أثاث', amountEgp: 900, date: '2026-12-03', accountId: 'cash', reference: 'INC-2026-122' },
     ],
+    auditLog: [],
     tickets: [
       { id: 'tk-1', ticketCode: 'MNT-241', title: 'اهتزاز خفيف عند توقف المصعد الثاني بالدور الثالث', unitCode: 'مشترك', area: 'المصاعد', priority: 'عاجلة', status: 'قيد التنفيذ', reportedBy: 'م. سلمى الجوهري', createdAt: '2026-12-02', estimatedCostEgp: 2200 },
       { id: 'tk-2', ticketCode: 'MNT-242', title: 'تلف كشاف إضاءة طوارئ الجراج البدروم', area: 'الجراج', priority: 'متوسطة', status: 'مفتوحة', reportedBy: 'أ. شريف رأفت', createdAt: '2026-12-03', estimatedCostEgp: 650 },
@@ -418,6 +425,10 @@ export const INITIAL_BUILDINGS: BuildingData[] = [
     builtYear: 2022,
     currency: 'EGP',
     defaultAllocationMethod: 'ownership',
+    receiptPrefix: 'YZ',
+    receiptSeqPad: 3,
+    receiptSequences: { '2026': 104 },
+    overdraftPolicy: { cash: 'block', bank: 'block', reserve: 'block' },
     openingBalances: {
       cash: 8200,
       bank: 64500,
@@ -473,6 +484,8 @@ export const INITIAL_BUILDINGS: BuildingData[] = [
       { id: 'rz-3', receiptNumber: 'YZ-2026-103', unitId: 'uz-f201', ownerId: 'pz-omar', period: '2026-10 / 2026-11', amountEgp: 4100, accountId: 'cash', method: 'نقدي للصندوق', issuedAt: '2026-11-09', issuedBy: 'أمين الصندوق (تجريبي)' },
       { id: 'rz-4', receiptNumber: 'YZ-2026-104', unitId: 'uz-r01', ownerId: 'pz-mona', period: '2026-10', amountEgp: 1800, accountId: 'bank', method: 'تحويل بنكي', issuedAt: '2026-10-08', issuedBy: 'أمين الصندوق (تجريبي)' },
     ],
+    assessmentRuns: [],
+    assessmentDrafts: [],
     paymentSubmissions: [
       { id: 'sz-1', unitId: 'uz-r01', ownerId: 'pz-mona', period: '2026-11 / 2026-12', amountEgp: 3600, method: 'إنستاباي', referenceNumber: 'IPA-YZ-5519', submittedAt: '2026-12-04', status: 'قيد المراجعة', accountId: 'bank', notes: 'سداد شهرين لوحدة الرووف R-01' },
     ],
@@ -481,6 +494,7 @@ export const INITIAL_BUILDINGS: BuildingData[] = [
       { id: 'iez-2', type: 'مصروف', category: 'أمن وبوابات', description: 'صيانة ذراع بوابة الجراج الكهربائية', amountEgp: 3100, date: '2026-11-18', accountId: 'bank', supplierName: 'تكنو جيت', reference: 'EXP-YZ-02' },
       { id: 'iez-3', type: 'مصروف', category: 'لاندسكيب وحدائق', description: 'صيانة شبكة الري بالتنقيط — ديسمبر', amountEgp: 1650, date: '2026-12-02', accountId: 'cash', supplierName: 'شركة جرين لاين', reference: 'EXP-YZ-03' },
     ],
+    auditLog: [],
     tickets: [
       { id: 'tkz-1', ticketCode: 'YZ-112', title: 'ضبط حساس بوابة الدخول الرئيسية للعمارة', area: 'المدخل', priority: 'متوسطة', status: 'مفتوحة', reportedBy: 'د. أشرف الهلالي', createdAt: '2026-12-03', estimatedCostEgp: 850 },
     ],

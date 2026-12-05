@@ -2,17 +2,30 @@ import React, { useState } from 'react';
 import { INITIAL_BUILDINGS } from './data/mockBuildings';
 import type {
   AllocationMethod,
+  BankOverdraftPolicy,
   BuildingData,
   BuildingMembership,
   ChargeItem,
   DemoRole,
   ExpenseIncomeEntry,
+  FinancialAccountId,
   Invitation,
   MaintenanceTicket,
   Person,
   ScreenId,
   Unit,
 } from './types';
+import {
+  addUnitToBuilding,
+  applyAssessmentRun,
+  approvePaymentSubmission,
+  postIncomeExpenseEntry,
+  reverseIncomeExpenseEntry,
+  saveCustomAllocationDraft,
+  updateBankOverdraftPolicy,
+  updateUnitInBuilding,
+} from './utils/accountingEngine';
+import { getTodayIsoDate } from './utils/calculations';
 import { Layout } from './components/Layout';
 import {
   BuildingInfoScreen,
@@ -40,6 +53,12 @@ import {
   SuppliersInventoryScreen,
 } from './screens/OperationsAndGovernanceScreens';
 
+export interface ActionOutcome {
+  ok: boolean;
+  code?: string;
+  error?: string;
+}
+
 export const App: React.FC = () => {
   const [buildings, setBuildings] = useState<BuildingData[]>(INITIAL_BUILDINGS);
   const [activeBuildingId, setActiveBuildingId] = useState<string>(
@@ -63,6 +82,12 @@ export const App: React.FC = () => {
     );
   };
 
+  const replaceActiveBuilding = (nextBuilding: BuildingData) => {
+    setBuildings((prev) =>
+      prev.map((b) => (b.id === nextBuilding.id ? nextBuilding : b))
+    );
+  };
+
   const handleSwitchBuilding = (id: string) => {
     setActiveBuildingId(id);
     const target = buildings.find((b) => b.id === id);
@@ -80,6 +105,9 @@ export const App: React.FC = () => {
     associationName: string;
     totalFloors: number;
   }) => {
+    const today = getTodayIsoDate();
+    const period = today.slice(0, 7);
+    const year = today.slice(0, 4);
     const newId = `bldg-demo-${Date.now()}`;
     const ownerId = `p-demo-${Date.now()}`;
     const unitId = `u-demo-${Date.now()}`;
@@ -94,6 +122,10 @@ export const App: React.FC = () => {
       builtYear: 2024,
       currency: 'EGP',
       defaultAllocationMethod: 'equal',
+      receiptPrefix: `B${buildings.length + 1}`,
+      receiptSeqPad: 4,
+      receiptSequences: { [year]: 0 },
+      overdraftPolicy: { cash: 'block', bank: 'block', reserve: 'block' },
       openingBalances: { cash: 5000, bank: 25000, reserve: 10000 },
       accountMeta: {
         cash: {
@@ -139,18 +171,22 @@ export const App: React.FC = () => {
         {
           id: `ch-${Date.now()}`,
           unitId,
-          period: '2026-12',
-          title: 'اشتراك صيانة ديسمبر',
+          period,
+          title: 'اشتراك صيانة شهري',
           category: 'اشتراك شهري',
           method: 'equal',
           amountEgp: 1200,
-          dueDate: '2026-12-05',
-          createdAt: '2026-12-01',
+          amountMinor: 120000,
+          dueDate: today,
+          createdAt: today,
         },
       ],
+      assessmentRuns: [],
+      assessmentDrafts: [],
       paymentSubmissions: [],
       receipts: [],
       incomeExpenses: [],
+      auditLog: [],
       tickets: [],
       suppliers: [],
       inventory: [],
@@ -182,18 +218,18 @@ export const App: React.FC = () => {
     setActiveScreen('unit-statement');
   };
 
-  const handleAddUnit = (unit: Omit<Unit, 'id'>) => {
-    updateActiveBuilding((b) => ({
-      ...b,
-      units: [...b.units, { ...unit, id: `u-${Date.now()}` }],
-    }));
+  const handleAddUnit = (unit: Omit<Unit, 'id'>): ActionOutcome => {
+    const res = addUnitToBuilding(activeBuilding, unit);
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building);
+    return { ok: true };
   };
 
-  const handleUpdateUnit = (unit: Unit) => {
-    updateActiveBuilding((b) => ({
-      ...b,
-      units: b.units.map((u) => (u.id === unit.id ? unit : u)),
-    }));
+  const handleUpdateUnit = (unit: Unit): ActionOutcome => {
+    const res = updateUnitInBuilding(activeBuilding, unit);
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building);
+    return { ok: true };
   };
 
   const handleAddPerson = (person: Omit<Person, 'id'>) => {
@@ -211,76 +247,90 @@ export const App: React.FC = () => {
   };
 
   const handleCreateAssessmentRun = (payload: {
+    assessmentRunId: string;
     title: string;
     category: ChargeItem['category'];
     period: string;
     method: AllocationMethod;
-    allocations: Array<{ unitId: string; amountEgp: number }>;
-  }) => {
-    const now = Date.now();
-    const createdAt = '2026-12-04';
-    const newCharges: ChargeItem[] = payload.allocations.map((a, idx) => ({
-      id: `ch-${now}-${idx}`,
-      unitId: a.unitId,
-      period: payload.period,
-      title: payload.title,
-      category: payload.category,
-      method: payload.method,
-      amountEgp: a.amountEgp,
-      dueDate: '2026-12-10',
-      createdAt,
-    }));
-    updateActiveBuilding((b) => ({
-      ...b,
-      charges: [...b.charges, ...newCharges],
-    }));
-  };
-
-  const handleAddIncomeExpense = (entry: Omit<ExpenseIncomeEntry, 'id'>) => {
-    updateActiveBuilding((b) => ({
-      ...b,
-      incomeExpenses: [
-        ...b.incomeExpenses,
-        { ...entry, id: `ie-${Date.now()}` },
-      ],
-    }));
-  };
-
-  const handleUpdateIncomeExpense = (entry: ExpenseIncomeEntry) => {
-    updateActiveBuilding((b) => ({
-      ...b,
-      incomeExpenses: b.incomeExpenses.map((e) =>
-        e.id === entry.id ? entry : e
-      ),
-    }));
-  };
-
-  const handleApproveSubmissionDemo = (submissionId: string) => {
-    updateActiveBuilding((b) => {
-      const sub = b.paymentSubmissions.find((s) => s.id === submissionId);
-      if (!sub || sub.status !== 'قيد المراجعة') return b;
-      const nextNum = 1000 + b.receipts.length + 1;
-      const newReceipt = {
-        id: `rcp-${Date.now()}`,
-        receiptNumber: `MK-DEMO-${nextNum}`,
-        submissionId: sub.id,
-        unitId: sub.unitId,
-        ownerId: sub.ownerId,
-        period: sub.period,
-        amountEgp: sub.amountEgp,
-        accountId: sub.accountId,
-        method: sub.method,
-        issuedAt: '2026-12-04',
-        issuedBy: `${activeRole} (تجريبي)`,
-      };
-      return {
-        ...b,
-        paymentSubmissions: b.paymentSubmissions.map((s) =>
-          s.id === submissionId ? { ...s, status: 'معتمد' } : s
-        ),
-        receipts: [...b.receipts, newReceipt],
-      };
+    totalAmountInput: number | string;
+    customAmounts?: Record<string, number | string>;
+    createdAt?: string;
+    dueDate?: string;
+  }): ActionOutcome => {
+    const res = applyAssessmentRun(activeBuilding, {
+      ...payload,
+      actorRole: activeRole,
     });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building);
+    return { ok: true };
+  };
+
+  const handleSaveCustomDraft = (payload: {
+    draftId?: string;
+    title: string;
+    category: ChargeItem['category'];
+    period: string;
+    targetAmountInput: number | string;
+    customAmounts: Record<string, number | string>;
+  }): ActionOutcome => {
+    const res = saveCustomAllocationDraft(activeBuilding, {
+      ...payload,
+      actorRole: activeRole,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building);
+    return { ok: true };
+  };
+
+  const handleAddIncomeExpense = (payload: {
+    type: ExpenseIncomeEntry['type'];
+    category: string;
+    description: string;
+    amountInput: number | string;
+    date?: string;
+    accountId: FinancialAccountId;
+    supplierName?: string;
+    overdraftAuthorization?: {
+      authorized: boolean;
+      authorizedBy: DemoRole | string;
+      reason: string;
+    };
+  }): ActionOutcome => {
+    const res = postIncomeExpenseEntry(activeBuilding, {
+      ...payload,
+      actorRole: activeRole,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building);
+    return { ok: true };
+  };
+
+  const handleReverseIncomeExpense = (payload: {
+    originalEntryId: string;
+    reason: string;
+    date?: string;
+    replacementAmountInput?: number | string;
+    replacementDescription?: string;
+  }): ActionOutcome => {
+    const res = reverseIncomeExpenseEntry(activeBuilding, {
+      ...payload,
+      actorRole: activeRole,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building);
+    return { ok: true };
+  };
+
+  const handleApproveSubmissionDemo = (submissionId: string): ActionOutcome => {
+    const res = approvePaymentSubmission(activeBuilding, {
+      submissionId,
+      issuedAt: getTodayIsoDate(),
+      issuedBy: `${activeRole} (تجريبي)`,
+    });
+    if (!res.ok) return { ok: false, code: res.code, error: res.error };
+    replaceActiveBuilding(res.building);
+    return { ok: true };
   };
 
   const handleRejectSubmissionDemo = (submissionId: string, reason: string) => {
@@ -369,7 +419,7 @@ export const App: React.FC = () => {
   const handleAddInvitation = (
     inv: Omit<Invitation, 'id' | 'code' | 'status'>
   ) => {
-    const code = `MK-DEMO-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+    const code = `MK-DEMO-${getTodayIsoDate().slice(0, 4)}-${Math.floor(1000 + Math.random() * 9000)}`;
     updateActiveBuilding((b) => ({
       ...b,
       invitations: [
@@ -381,6 +431,12 @@ export const App: React.FC = () => {
 
   const handleChangeDefaultMethod = (method: AllocationMethod) => {
     updateActiveBuilding((b) => ({ ...b, defaultAllocationMethod: method }));
+  };
+
+  const handleChangeBankOverdraftPolicy = (policy: BankOverdraftPolicy) => {
+    replaceActiveBuilding(
+      updateBankOverdraftPolicy(activeBuilding, policy, activeRole)
+    );
   };
 
   const handleToggleMemberStatus = (memberId: string) => {
@@ -500,14 +556,16 @@ export const App: React.FC = () => {
         <AssessmentsScreen
           building={activeBuilding}
           onCreateAssessmentRun={handleCreateAssessmentRun}
+          onSaveCustomDraft={handleSaveCustomDraft}
         />
       )}
 
       {activeScreen === 'income-expenses' && (
         <IncomeExpensesScreen
           building={activeBuilding}
+          activeRole={activeRole}
           onAddEntry={handleAddIncomeExpense}
-          onUpdateEntry={handleUpdateIncomeExpense}
+          onReverseEntry={handleReverseIncomeExpense}
         />
       )}
 
@@ -556,6 +614,7 @@ export const App: React.FC = () => {
         <SettingsMembershipScreen
           building={activeBuilding}
           onChangeDefaultMethod={handleChangeDefaultMethod}
+          onChangeBankOverdraftPolicy={handleChangeBankOverdraftPolicy}
           onToggleMemberStatus={handleToggleMemberStatus}
           onChangeMemberRole={handleChangeMemberRole}
         />

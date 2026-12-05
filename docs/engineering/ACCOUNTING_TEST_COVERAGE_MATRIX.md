@@ -85,3 +85,51 @@ All original Phase B test executions (`33` planned, `27` executed, `13 PASS`, `1
 7. **Gross Receivables & Advance Credits (`STMT-004` / `DEF-ACC-008`):** Formalized `Gross Receivables = Sum of positive unit balances` and `Advance Credits (2100) = Sum of absolute values of negative unit balances`, prohibiting cross-unit netting.
 8. **Persistent Receipt Sequencing (`RCP-001` / `DEF-ACC-004`):** Formalized persistent monotonic sequencing scoped by building and fiscal year, forbidding derivation from receipt array length and forbidding reuse of issued numbers after deletion, cancellation, or reversal.
 
+---
+
+## 4. Phase C — Isolated DEMO Repair Verification Matrix (2026-12-05)
+
+**Target Workspace:** `/tmp/mk-building-manager-preview/` (isolated Phase C clone; `/app/applet/` remained `100% UNMODIFIED`, `23/23` SHA-256 verified `OK`).  
+**Automated Harness:** `/tmp/mk-building-manager-preview/tests/phase_c_regression.test.ts` (SHA-256: `4ec36b739a632b667f747ebc43662f1a0079d579471c34797d6d367c72caf25c`)  
+**Raw Evidence JSON:** `/tmp/mk-building-manager-preview/tests/phase_c_raw_evidence.json` (SHA-256: `46187bcc9e0e9fe21d87536308030de4df7dcbe12bc2ff54075cb88d1d00f707`)
+
+### 4.1 Phase B vs Phase C Status Comparison (33 Planned Tests)
+
+| Metric | Phase B / B.1 (`/app/applet/`, Pre-Fix) | Phase C (`/tmp/mk-building-manager-preview/`, Post-Fix) | Notes |
+|---|---:|---:|---|
+| **Total Planned Tests** | **33** | **33** | Plus 2 supplemental adversarial checks (`EXP-004B`, `DEF-ACC-012-STATIC`) in the 26-case Phase C suite |
+| **Actually Executed (`PASS` + `FAIL`)** | **27** | **27** | All 27 feasible DEMO tests executed (100% of feasible scope) |
+| `PASS` | **13** | **27** | All 13 baseline tests + all 14 previously failing tests verified `PASS` |
+| `FAIL` | **14** | **0** | Zero open failures in `/tmp/mk-building-manager-preview/` |
+| `BLOCKED` | **4** | **4** | `EXP-002`, `BUD-001`, `RCP-003`, `RPT-003` — unimplemented features (never converted to `PASS`) |
+| `NOT RUN` | **1** | **1** | `RPT-002` — physical browser print rendering unavailable in headless container (never converted to `PASS`) |
+| `NOT APPLICABLE` | **1** | **1** | `PROD-001` — backend/cloud/concurrency production scope (never converted to `PASS`) |
+
+### 4.2 Phase C Re-Verification Delta Table (Previously Failing & Regression Tests)
+
+| Phase B Test ID | Linked Defect(s) | Phase C Suite ID | Phase B Status | Phase C Status (`/tmp/mk-building-manager-preview/`) | Phase C Observed Evidence |
+|---|---|---|---|---|---|
+| `ALLOC-005` | `DEF-ACC-005` | `ALLOC-005` | `FAIL` | `PASS` | Exact custom target `5,000.25 EGP` on `u-a101` posted `1` charge (`500025` minor) and `0` zero-value charges; `useEffect` resets custom map on `building.id` change. |
+| `ALLOC-006` | `DEF-ACC-001` | `REG-001` | `FAIL` | `PASS` | First apply added `+9` charges; re-submit with same `assessmentRunId` blocked (`DUPLICATE_ASSESSMENT_RUN`); distinct `assessmentRunId` with same `(title, period)` succeeded (`+9`). |
+| `ALLOC-007` | `DEF-ACC-002`, `DEF-ACC-005`, `DEF-ACC-006` | `ALLOC-007`, `REG-002` | `FAIL` | `PASS` | Under-allocation (`4000` vs `5000`), over-allocation (`6000` vs `5000`), negative unit amount, `0`, `-500`, `10.123`, `NaN` all blocked; incomplete draft saved with `0` charges posted. |
+| `EXP-003` | `DEF-ACC-007` | `EXP-004`, `EXP-004B` | `FAIL` | `PASS` | `attemptEditPostedIncomeExpense()` returns `POSTED_ENTRY_IMMUTABLE`; edit button removed; reversing expense restores cash & `totalExpenses` without altering `totalMiscIncome`; double-reversal & reversal-of-reversal blocked; reversal + replacement (`750.25`) exact; misc-income reversal overdraft blocked (`REVERSAL_OVERDRAFT_BLOCKED`). |
+| `EXP-004` | `DEF-ACC-002` | `REG-002` | `FAIL` | `PASS` | `-500`, `0`, `10.123` explicitly rejected (`INVALID_AMOUNT`); no silent clamping to `1 EGP`. |
+| `BUD-002` | `DEF-ACC-003` | `REG-003` | `FAIL` | `PASS` | Cash `50,000` (`CASH_OVERDRAFT_BLOCKED`) & reserve `100,000` (`RESERVE_OVERDRAFT_BLOCKED`) unconditionally blocked; bank `200,000` (`bal=163,700`) blocked under default policy (`BANK_OVERDRAFT_BLOCKED`); under `warn_with_authorization`, blocked for unauthorized role or blank reason (`BANK_OVERDRAFT_REQUIRES_AUTH`), allowed for `رئيس اتحاد الملاك` with explicit auth + reason (`bal=-36,300` + `BANK_OVERDRAFT_AUTHORIZED` audit log). |
+| `STMT-004` | `DEF-ACC-008` | `DEF-ACC-008-REG` | `FAIL` | `PASS` | `2,150 EGP` payment on `u-a101` (`due=1,650`) sets `u-a101.advanceCreditEgp=500`, `building.totalArrears=17,800` (not netted to `17,300`), `building.totalAdvanceCredits=500`, `p-tariq.grossReceivablesEgp=5,350`, `p-tariq.advanceCreditsEgp=500`. |
+| `STMT-005` | `DEF-ACC-009` | `RPT-001` | `FAIL` | `PASS` | Approving multi-month `sub-1` on Building 1 yields canonical periods `[2026-07..2026-12]`; Building 2 yields `[2026-10, 2026-11, 2026-12]` with zero garbled labels. |
+| `EDGE-002` | `DEF-ACC-002` | `REG-002` | `FAIL` | `PASS` | `1000.75` stored as `100075` minor; cash becomes `20,749.25` formatted `"20,749.25 ج.م"` and exported `"20749.25"`; `19.99` parses cleanly to `1999` minor. |
+| `EDGE-003` | `DEF-ACC-006` | `EDGE-004` | `FAIL` | `PASS` | `areaSqm = 0` and `areaSqm = -50` both rejected (`valid=false`) in area allocation. |
+| `EDGE-004` | `DEF-ACC-006` | `EDGE-006` | `FAIL` | `PASS` | Ownership sums `95%` and `105%` rejected; `99.995%` (within `±0.01%`) accepted with exact piaster conservation. |
+| `EDGE-005` | `DEF-ACC-010` | `EDGE-007` | `FAIL` | `PASS` | Adding `" a-101 "` or renaming `u-a102` to `"a-101"` rejected (`DUPLICATE_UNIT_CODE`); self-update permitted; `areaSqm = 0` rejected (`INVALID_AREA`). |
+| `EDGE-006` | `DEF-ACC-011` | `EDGE-008` | `FAIL` | `PASS` | 3 equal units splitting `100.00 EGP` across 3 consecutive runs received `[3334,3333,3333]`, `[3333,3334,3333]`, `[3333,3333,3334]` piasters — exact `[10000,10000,10000]` cumulative. |
+| `RCP-001` | `DEF-ACC-004` | `REG-004` | `FAIL` | `PASS` | Bldg 1 issued `MK-2026-1009`; after removing receipt from array, next issued `MK-2026-1010` (no reuse); `2027` rollover issued `MK-2027-0001`; Bldg 2 issued `YZ-2026-105`. |
+| `RPT-002` | `DEF-ACC-012` | `DEF-ACC-012-STATIC` + `RPT-002` | `NOT RUN` | **`NOT RUN`** (static code fix `PASS`) | Zero hardcoded `'2026-12-04'` outside `mockBuildings.ts`; `@media print` modal CSS verified statically; physical browser print rendering remains `NOT RUN` in headless container. |
+| `ALLOC-001..004`, `EXP-001`, `STMT-001..003`, `EDGE-001`, `RCP-002`, `RPT-001`, `E2E-001..002` | Baseline | Matching IDs | `PASS` | `PASS` | Zero regressions across all 13 baseline tests (`phase_c_raw_evidence.json`). |
+| `EXP-002`, `BUD-001`, `RCP-003`, `RPT-003`, `PROD-001` | Out of Scope / Unimplemented | — | `BLOCKED` / `NOT APPLICABLE` | **`BLOCKED` (4) / `NOT APPLICABLE` (1)** | Unchanged; not fabricated or converted to `PASS`. |
+
+### 4.3 Post-Promotion Verification in `/app/applet/` (2026-12-05)
+
+Following explicit user approval (`موافق ، الاختيار الاول`), all 12 verified source files were promoted from `/tmp/mk-building-manager-preview/src/` into `/app/applet/src/` (12/12 SHA-256 verified identical) together with `tests/phase_c_regression.test.ts` (SHA-256: `c9812c32218bdcca75ea7513ae52c754af389d40410112b46b522f95efa5f435`). Re-running the full 26-case suite directly against `/app/applet/src/` produced **`26 / 26 PASS` (`0 FAIL`)**, confirming the exact same matrix outcome (`27 PASS`, `0 FAIL`, `4 BLOCKED`, `1 NOT RUN`, `1 NOT APPLICABLE`) on the live `/app/applet/` DEMO workspace.
+
+
+

@@ -28,6 +28,13 @@ export type UnitType = 'سكني' | 'إداري' | 'تجاري';
 export type UnitStatus = 'مشغولة بالمالك' | 'مؤجرة' | 'شاغرة';
 export type AllocationMethod = 'equal' | 'area' | 'ownership' | 'actual' | 'custom';
 export type FinancialAccountId = 'cash' | 'bank' | 'reserve';
+export type BankOverdraftPolicy = 'block' | 'warn_with_authorization';
+
+export interface OverdraftPolicyConfig {
+  cash: 'block';
+  bank: BankOverdraftPolicy;
+  reserve: 'block';
+}
 
 export interface Person {
   id: string;
@@ -54,14 +61,39 @@ export interface Unit {
 
 export interface ChargeItem {
   id: string;
+  assessmentRunId?: string;
   unitId: string;
-  period: string; // e.g. '2026-12'
+  period: string; // canonical 'YYYY-MM'
   title: string;
   category: 'اشتراك شهري' | 'صيانة مصاعد' | 'حراسة ونظافة' | 'تسوية خاصة';
   method: AllocationMethod;
   amountEgp: number;
+  amountMinor?: number; // exact integer piasters
   dueDate: string;
   createdAt: string;
+}
+
+export interface AssessmentRunRecord {
+  assessmentRunId: string;
+  title: string;
+  category: ChargeItem['category'];
+  period: string;
+  method: AllocationMethod;
+  totalAmountMinor: number;
+  chargeIds: string[];
+  createdAt: string;
+  actorRole: string;
+  demoOnly: true;
+}
+
+export interface CustomAllocationDraft {
+  id: string;
+  title: string;
+  category: ChargeItem['category'];
+  period: string;
+  targetAmountMinor: number;
+  amountsMinorByUnit: Record<string, number>;
+  updatedAt: string;
 }
 
 export interface PaymentSubmission {
@@ -70,6 +102,7 @@ export interface PaymentSubmission {
   ownerId: string;
   period: string;
   amountEgp: number;
+  amountMinor?: number;
   method: 'تحويل بنكي' | 'إنستاباي' | 'نقدي للصندوق';
   referenceNumber: string;
   submittedAt: string;
@@ -82,14 +115,17 @@ export interface PaymentSubmission {
 export interface Receipt {
   id: string;
   receiptNumber: string;
+  fiscalYear?: string;
+  sequenceNumber?: number;
   submissionId?: string;
   unitId: string;
   ownerId: string;
-  period: string;
+  period: string; // billing period reference (may span multiple months)
   amountEgp: number;
+  amountMinor?: number;
   accountId: FinancialAccountId;
   method: 'تحويل بنكي' | 'إنستاباي' | 'نقدي للصندوق';
-  issuedAt: string;
+  issuedAt: string; // cash transaction date YYYY-MM-DD
   issuedBy: string;
 }
 
@@ -99,10 +135,38 @@ export interface ExpenseIncomeEntry {
   category: string;
   description: string;
   amountEgp: number;
+  amountMinor?: number;
   date: string;
   accountId: FinancialAccountId;
   supplierName?: string;
   reference: string;
+  status?: 'posted' | 'reversed';
+  isReversal?: boolean;
+  reversesEntryId?: string;
+  reversedByEntryId?: string;
+  reversalReason?: string;
+  actorRole?: string;
+  createdAtIso?: string;
+  overdraftAuthorizedBy?: string;
+  overdraftReason?: string;
+}
+
+export interface DemoAuditEvent {
+  id: string;
+  timestamp: string;
+  actorRole: string;
+  action:
+    | 'ASSESSMENT_POSTED'
+    | 'CUSTOM_DRAFT_SAVED'
+    | 'INCOME_EXPENSE_POSTED'
+    | 'INCOME_EXPENSE_REVERSED'
+    | 'BANK_OVERDRAFT_AUTHORIZED'
+    | 'RECEIPT_ISSUED'
+    | 'OVERDRAFT_POLICY_UPDATED';
+  targetEntityId: string;
+  reason?: string;
+  details: string;
+  demoOnly: true;
 }
 
 export interface MaintenanceTicket {
@@ -181,6 +245,10 @@ export interface BuildingData {
   builtYear: number;
   currency: 'EGP';
   defaultAllocationMethod: AllocationMethod;
+  receiptPrefix: string;
+  receiptSeqPad: number;
+  receiptSequences: Record<string, number>;
+  overdraftPolicy: OverdraftPolicyConfig;
   openingBalances: Record<FinancialAccountId, number>;
   accountMeta: Record<
     FinancialAccountId,
@@ -189,9 +257,12 @@ export interface BuildingData {
   people: Person[];
   units: Unit[];
   charges: ChargeItem[];
+  assessmentRuns: AssessmentRunRecord[];
+  assessmentDrafts: CustomAllocationDraft[];
   paymentSubmissions: PaymentSubmission[];
   receipts: Receipt[];
   incomeExpenses: ExpenseIncomeEntry[];
+  auditLog: DemoAuditEvent[];
   tickets: MaintenanceTicket[];
   suppliers: Supplier[];
   inventory: InventoryItem[];

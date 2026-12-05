@@ -151,3 +151,59 @@ Phase B.1 updated only the three Phase B Markdown evidence files to reconcile:
 7. Independent Gross Receivables (`1200`) and Advance Credits (`2100`) calculation (`DEF-ACC-008` / `STMT-004`).
 8. Persistent monotonic receipt sequencing scoped by building and fiscal year, never derived from array length and never reusing issued numbers (`DEF-ACC-004` / `RCP-001`).
 
+---
+
+## 7. Phase C — DEMO Accounting Defect Repairs Execution & Verification Report (2026-12-05)
+
+**Execution Date:** 2026-12-05  
+**Target Workspace (Isolated):** `/tmp/mk-building-manager-preview/`  
+**Protected Workspace:** `/app/applet/` (`23/23` protected source & config files verified **100% UNMODIFIED** via `sha256sum -c /tmp/mk-phase-c-protected-before.sha256`); `/tmp/mk-poc-sandbox/` verified absent (`POC_SANDBOX_ABSENT_OK`).  
+**Cloud Isolation:** Zero Firebase, Google Cloud, IAM, billing, or production deployment operations performed.  
+**Execution Harness:** `/tmp/mk-building-manager-preview/tests/phase_c_regression.test.ts` (executed via `npx tsx`)  
+**Raw Evidence Artifact:** `/tmp/mk-building-manager-preview/tests/phase_c_raw_evidence.json`
+
+### 7.1 Phase C Build, Type-Check & Test Results (`/tmp/mk-building-manager-preview/`)
+
+| Verification Check | Command / Harness | Result | Evidence |
+|---|---|---|---|
+| **Automated Phase C Regression & Adversarial Suite** | `npx tsx /tmp/mk-building-manager-preview/tests/phase_c_regression.test.ts` | **`PASS` (`26/26`, `0 FAIL`)** | `phase_c_raw_evidence.json` (`46187bcc...00f707`) |
+| **TypeScript Type-Checking (`src/` + `tests/`)** | `npx tsc -p /tmp/mk-building-manager-preview/tsconfig.json --noEmit` | **`PASS` (0 errors)** | `PREVIEW_TSC_OK` |
+| **Vite Production Bundle Build** | `npx vite build /tmp/mk-building-manager-preview --config /tmp/mk-building-manager-preview/vite.config.ts --outDir /tmp/mk-building-manager-preview/dist` | **`PASS` (`722ms`)** | `dist/index.html` (`1.54 kB`), CSS (`25.53 kB`), JS (`722.64 kB`) |
+| **Protected `/app/applet/` Integrity Check** | `sha256sum -c /tmp/mk-phase-c-protected-before.sha256` | **`PASS` (`23/23 OK`)** | Zero source/config mutations in `/app/applet/` |
+| **Protected `/tmp/mk-poc-sandbox/` Check** | `test ! -e /tmp/mk-poc-sandbox` | **`PASS`** | `POC_SANDBOX_ABSENT_OK` |
+
+### 7.2 Phase C Files Modified / Created (Exclusively Inside `/tmp/mk-building-manager-preview/`)
+
+| File Path | Role in Phase C | SHA-256 |
+|---|---|---|
+| `/tmp/mk-building-manager-preview/src/types.ts` | Minor-unit fields, `AssessmentRunRecord`, `CustomAllocationDraft`, `OverdraftPolicyConfig`, `DemoAuditEvent`, reversal metadata | `7ce5bd3b351a8bd712fcac717ff4b930ca938f1c8511aa13adf37fcbe9067840` |
+| `/tmp/mk-building-manager-preview/src/data/mockBuildings.ts` | Seeded `receiptPrefix`, `receiptSeqPad`, `receiptSequences`, `overdraftPolicy`, empty audit/run/draft arrays (all original balances preserved) | `882b5156e20acccc2fd0bccc8f25d59fd9ff119d50819e2309546605da907848` |
+| `/tmp/mk-building-manager-preview/src/utils/calculations.ts` | Integer minor-unit (piaster) accounting engine, independent `1200`/`2100` receivables & advance credits, canonical `YYYY-MM` trends, BigInt Hamilton allocation with cycle-rotating `unitCode` tie-break | `8273f781fe8b243cb2ac89d72cbf27c3324fb5d11021221351f32fd20ea14502` |
+| `/tmp/mk-building-manager-preview/src/utils/accountingEngine.ts` | Validated DEMO mutation engine (`applyAssessmentRun`, `saveCustomAllocationDraft`, `postIncomeExpenseEntry`, `attemptEditPostedIncomeExpense`, `reverseIncomeExpenseEntry`, `approvePaymentSubmission`, `addUnitToBuilding`, `updateUnitInBuilding`, `updateBankOverdraftPolicy`) | `ae6072d282a2e1ecfbabc6c9ef708ceafcfe04b7b02244e98517ed114027cfc7` |
+| `/tmp/mk-building-manager-preview/src/index.css` | `@media print` modal layout rules (`.print-modal-backdrop`, `.print-modal-content`) | `a70c365a44cf0dee50a32785dc482b41ec5c5d80716e897df122cb90ecb7ccac` |
+| `/tmp/mk-building-manager-preview/src/App.tsx` | Wired `accountingEngine` handlers, removed `handleUpdateIncomeExpense`, added `ActionOutcome`, reversal, draft, and overdraft policy handlers | `4e358e96ac8040fe01d3b3c3ea20a9d762b42122fc37108f57774eca3cf00a4b` |
+| `/tmp/mk-building-manager-preview/src/components/Charts.tsx` | Net `isReversal` expense entries in minor units inside `ExpenseBreakdownChart` | `42b0c63221bdb982f0fb4b730a5ed0a5c474704a09e776c8f0b83fc26aecf816` |
+| `/tmp/mk-building-manager-preview/src/screens/AssessmentsAndTransactionsScreens.tsx` | Unique `assessmentRunId` UI + drafts + validation, decimal inputs, removed posted-entry edit button + added reversal/adjustment modal, bank overdraft authorization UI, print modal classes | `6dce789ec7469a60a40864cb23fb1f5edc7c20607745eb145438d77c3085494f` |
+| `/tmp/mk-building-manager-preview/src/screens/UnitsAndOwnersScreens.tsx` | Building-switch state sync, `ActionOutcome` inline duplicate/validation errors, removed silent clamping | `a54f710e31d8b7200419589d3f655f58f6cf42e9cc3e1791ae0fc7943bafa5d0` |
+| `/tmp/mk-building-manager-preview/src/screens/DashboardScreen.tsx` | Surfaced `1200` Gross Receivables and `2100` Advance Credits independently | `40d627e3b6e34132ad3dc4aa6c35e18eec66b407924ec67e1ebfab17189c5d61` |
+| `/tmp/mk-building-manager-preview/src/screens/FinancialAccountsAndStatementsScreens.tsx` | Surfaced `2100` Advance Credits alongside `1200` Gross Receivables in unit & owner statements | `d339385bc3a8bf00f37396e1d1dd62a1b0fc75ea8187c8820972db317a658ccd` |
+| `/tmp/mk-building-manager-preview/src/screens/OperationsAndGovernanceScreens.tsx` | Dynamic `getTodayIsoDate()`, `1200`/`2100` split in Reports Center, print modal CSS classes, configurable Bank Overdraft Policy UI in Settings | `1da19758853d0ee596da375ec3320b510277d4dd5c4ed4fbf292b00883b03f13` |
+| `/tmp/mk-building-manager-preview/tests/phase_c_regression.test.ts` | Automated 26-case Phase C regression & adversarial test suite | `4ec36b739a632b667f747ebc43662f1a0079d579471c34797d6d367c72caf25c` |
+| `/tmp/mk-building-manager-preview/tests/phase_c_raw_evidence.json` | Executed Phase C raw evidence JSON (`26 PASS / 0 FAIL`) | `46187bcc9e0e9fe21d87536308030de4df7dcbe12bc2ff54075cb88d1d00f707` |
+
+### 7.3 Known Limitations, Remaining Risks & Phase C Exit-Gate Decision
+
+- **Known Limitations (DEMO-Only):** All accounting logic executes in client-side React state with no backend server, no Firestore persistence, no real authentication, no multi-user concurrency locking, and no downloadable PDF/Excel/CSV export (`EXP-002`, `BUD-001`, `RCP-003`, `RPT-003` remain `BLOCKED`; `RPT-002` physical print remains `NOT RUN`; `PROD-001` remains `NOT APPLICABLE`).
+- **Promotion Pending:** Because `/app/applet/` was strictly preserved untouched during Phase C, the live AI Studio port-3000 preview still runs the pre-fix DEMO until the user explicitly authorizes promoting the verified `/tmp/mk-building-manager-preview/` repairs into `/app/applet/` (and/or advancing to **Phase D**).
+- **Phase C Exit-Gate Decision:** **`PASS (DEMO-ONLY in /tmp/mk-building-manager-preview/)`** — All 12 Phase B defects (`DEF-ACC-001` through `DEF-ACC-012`) are fixed and verified (`26/26` automated checks `PASS`, `tsc --noEmit` `PASS`, `vite build` `PASS`, `23/23` protected `/app/applet/` hashes `OK`, zero cloud operations). Awaiting user approval to promote into `/app/applet/` and/or proceed to Phase D.
+
+### 7.4 User-Approved Promotion Execution into `/app/applet/` (2026-12-05)
+
+- **Approval:** User approved Option 1 (`موافق ، الاختيار الاول`) to promote all 12 verified Phase C source files from `/tmp/mk-building-manager-preview/src/` into `/app/applet/src/`.
+- **SHA-256 Parity:** All 12 promoted files under `/app/applet/src/` verified byte-identical (`12/12` SHA-256 hashes match Section 7.2).
+- **Promoted Automated Suite:** `npx tsx tests/phase_c_regression.test.ts` executed directly against `/app/applet/src/` -> **`26 / 26 PASS` (`0 FAIL`)**; raw evidence recorded at `/tmp/mk-accounting-phase-c-promoted/phase_c_promoted_evidence.json` (SHA-256: `a749152f75ac7d568b3070a42a508f462c0c0e58d8ab8ed81902b21ab4c4d383`).
+- **Build & Lint Verification:** Verified via `compile_applet` (Vite production build) and `lint_applet` (`tsc --noEmit`), followed by dev server restart for live port-3000 preview.
+- **Promotion Gate Status:** **`PROMOTED & VERIFIED (DEMO-ONLY in /app/applet/)`**.
+
+
+

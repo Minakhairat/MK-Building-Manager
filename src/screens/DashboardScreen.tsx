@@ -72,9 +72,12 @@ export const DashboardScreen: React.FC<{
       accent: false,
     },
     {
-      label: 'متأخرات الوحدات',
+      label: 'متأخرات الوحدات (حساب 1200)',
       value: formatEgp(summary.totalArrears),
-      hint: `${summary.pendingPaymentsCount} طلب سداد قيد المراجعة`,
+      hint:
+        summary.totalAdvanceCredits > 0
+          ? `دفعات مقدمة (2100): ${formatEgp(summary.totalAdvanceCredits)} · ${summary.pendingPaymentsCount} قيد المراجعة`
+          : `${summary.pendingPaymentsCount} طلب سداد قيد المراجعة`,
       accent: false,
     },
   ];

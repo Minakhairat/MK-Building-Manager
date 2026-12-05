@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Plus, Printer } from 'lucide-react';
 import type {
   AllocationMethod,
+  BankOverdraftPolicy,
   BuildingData,
   BuildingMembership,
   DemoRole,
@@ -12,6 +13,7 @@ import {
   allocationMethodLabel,
   computeBuildingSummary,
   formatEgp,
+  getTodayIsoDate,
   formatPct,
 } from '../utils/calculations';
 import { QrVisual } from '../components/QrVisual';
@@ -36,7 +38,7 @@ export const MaintenanceScreen: React.FC<{
       priority,
       status: 'مفتوحة',
       reportedBy: 'مستخدم المعاينة التجريبي',
-      createdAt: '2026-12-04',
+      createdAt: getTodayIsoDate(),
       estimatedCostEgp: Math.max(0, Number(estimatedCostEgp) || 0),
     });
     setTitle('');
@@ -611,8 +613,8 @@ export const ReportsCenterScreen: React.FC<{
       </div>
 
       {previewDoc && (
-        <div className="fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
-          <div className="bg-white border border-slate-200 rounded-xl max-w-2xl w-full p-6 space-y-5 max-h-[85vh] overflow-y-auto">
+        <div className="print-modal-backdrop fixed inset-0 z-50 bg-slate-900/40 flex items-center justify-center p-4">
+          <div className="print-modal-content bg-white border border-slate-200 rounded-xl max-w-2xl w-full p-6 space-y-5 max-h-[85vh] overflow-y-auto">
             <div className="flex items-start justify-between border-b border-slate-200 pb-3">
               <div>
                 <div className="text-[11px] font-semibold text-amber-800">
@@ -628,7 +630,7 @@ export const ReportsCenterScreen: React.FC<{
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700"
+                className="no-print inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 rounded-lg text-xs font-medium text-slate-700"
               >
                 <Printer className="w-4 h-4" />
                 <span>طباعة</span>
@@ -678,10 +680,16 @@ export const ReportsCenterScreen: React.FC<{
                     {formatEgp(summary.totalCollected)}
                   </span>
                 </div>
-                <div className="flex justify-between py-2 font-bold">
-                  <span className="text-slate-900">صافي المتأخرات</span>
+                <div className="flex justify-between py-2 border-b border-slate-100 font-bold">
+                  <span className="text-slate-900">إجمالي المتأخرات المستحقة (حساب 1200)</span>
                   <span className="font-mono-num text-amber-700">
                     {formatEgp(summary.totalArrears)}
+                  </span>
+                </div>
+                <div className="flex justify-between py-2">
+                  <span className="text-slate-600">الدفعات المقدمة والأرصدة الدائنة للوحدات (حساب 2100)</span>
+                  <span className="font-mono-num font-semibold text-teal-700">
+                    {formatEgp(summary.totalAdvanceCredits)}
                   </span>
                 </div>
               </div>
@@ -707,7 +715,7 @@ export const ReportsCenterScreen: React.FC<{
               </div>
             )}
 
-            <div className="flex justify-end pt-2">
+            <div className="no-print flex justify-end pt-2">
               <button
                 type="button"
                 onClick={() => setPreviewDoc(null)}
@@ -726,6 +734,7 @@ export const ReportsCenterScreen: React.FC<{
 export const SettingsMembershipScreen: React.FC<{
   building: BuildingData;
   onChangeDefaultMethod: (method: AllocationMethod) => void;
+  onChangeBankOverdraftPolicy: (policy: BankOverdraftPolicy) => void;
   onToggleMemberStatus: (memberId: string) => void;
   onChangeMemberRole: (
     memberId: string,
@@ -734,6 +743,7 @@ export const SettingsMembershipScreen: React.FC<{
 }> = ({
   building,
   onChangeDefaultMethod,
+  onChangeBankOverdraftPolicy,
   onToggleMemberStatus,
   onChangeMemberRole,
 }) => {
@@ -769,6 +779,47 @@ export const SettingsMembershipScreen: React.FC<{
               {allocationMethodLabel(m)}
             </button>
           ))}
+        </div>
+      </div>
+
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+        <div>
+          <h2 className="font-display text-base font-bold text-slate-900">
+            سياسة السحب على المكشوف للحساب البنكي (تجريبي)
+          </h2>
+          <p className="text-xs text-slate-500 mt-1">
+            السحب على المكشوف من الصندوق النقدي الفعلي أو صندوق الاحتياطي محظور دائماً. يمكن ضبط سياسة الحساب البنكي الجاري فقط:
+          </p>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <button
+            type="button"
+            onClick={() => onChangeBankOverdraftPolicy('block')}
+            className={`px-3.5 py-2.5 rounded-lg border text-right transition-colors ${
+              building.overdraftPolicy.bank === 'block'
+                ? 'border-teal-600 bg-teal-50 text-teal-900 font-semibold'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <div>منع السحب على المكشوف بالكامل (الافتراضي الآمن)</div>
+            <div className="text-[11px] text-slate-500 font-normal mt-0.5">
+              يرفض أي مصروف بنكي يتجاوز الرصيد المتاح.
+            </div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onChangeBankOverdraftPolicy('warn_with_authorization')}
+            className={`px-3.5 py-2.5 rounded-lg border text-right transition-colors ${
+              building.overdraftPolicy.bank === 'warn_with_authorization'
+                ? 'border-amber-600 bg-amber-50 text-amber-950 font-semibold'
+                : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+            }`}
+          >
+            <div>تحذير مع اشتراط تفويض معتمد وسبب موثق</div>
+            <div className="text-[11px] text-slate-500 font-normal mt-0.5">
+              يسمح بالسحب البنكي فقط لرئيس الاتحاد أو أمين الصندوق مع تسجيل سبب وتدقيق تجريبي.
+            </div>
+          </button>
         </div>
       </div>
 
