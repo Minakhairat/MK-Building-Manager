@@ -1,0 +1,573 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 4 / Global Safety Net: Default-deny catch-all first
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- HARDENED PRIMITIVES ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isValidRole(role) {
+      return role is string && role.size() <= 32
+        && role in ['association_president', 'treasurer', 'manager', 'auditor', 'owner', 'tenant'];
+    }
+
+    // Master Gate helpers for Building Workspaces (strictly membership-based, single get() per evaluation)
+    function workspaceMemberExists(buildingId) {
+      return exists(/databases/$(database)/documents/workspaces/$(buildingId)/members/$(request.auth.uid));
+    }
+
+    function workspaceMemberData(buildingId) {
+      return get(/databases/$(database)/documents/workspaces/$(buildingId)/members/$(request.auth.uid)).data;
+    }
+
+    function isActiveMemberData(m) {
+      return m.status == 'active';
+    }
+
+    function isActiveWorkspaceMember(buildingId) {
+      return isVerifiedUser()
+        && workspaceMemberExists(buildingId)
+        && isActiveMemberData(workspaceMemberData(buildingId));
+    }
+
+    function hasWorkspaceRoleData(m, roles) {
+      return m.status == 'active' && m.role in roles;
+    }
+
+    function hasWorkspaceRole(buildingId, roles) {
+      return isVerifiedUser()
+        && workspaceMemberExists(buildingId)
+        && hasWorkspaceRoleData(workspaceMemberData(buildingId), roles);
+    }
+
+    function isWorkspaceFinanceAdmin(buildingId) {
+      return hasWorkspaceRole(buildingId, ['association_president', 'treasurer']);
+    }
+
+    function isWorkspaceBoardOrFinance(buildingId) {
+      return hasWorkspaceRole(buildingId, ['association_president', 'treasurer', 'manager']);
+    }
+
+    function isWorkspacePresident(buildingId) {
+      return hasWorkspaceRole(buildingId, ['association_president']);
+    }
+
+    function isWorkspaceOwnerOrBoard(buildingId) {
+      return hasWorkspaceRole(buildingId, ['association_president', 'treasurer', 'manager', 'owner']);
+    }
+
+    // Single-read ledger section access check (guarantees <= 2 Firestore calls per evaluation for all roles)
+    function canReadLedgerSectionWithData(m, sectionId) {
+      return m.status == 'active' && (
+        m.role in ['association_president', 'treasurer', 'manager', 'auditor']
+        || (m.role == 'owner' && sectionId != 'expenses' && sectionId != 'operations')
+        || (m.role == 'tenant' && sectionId in ['units', 'charges', 'payments'])
+      );
+    }
+
+    function canReadLedgerSection(buildingId, sectionId) {
+      return isVerifiedUser()
+        && workspaceMemberExists(buildingId)
+        && canReadLedgerSectionWithData(workspaceMemberData(buildingId), sectionId);
+    }
+
+    function canUpdateLedgerSectionWithData(m, sectionId) {
+      return m.status == 'active' && (
+        m.role in ['association_president', 'treasurer']
+        || (m.role == 'manager' && sectionId in ['operations', 'governance'])
+        || (m.role == 'owner' && sectionId == 'governance')
+      );
+    }
+
+    function canUpdateLedgerSection(buildingId, sectionId) {
+      return isVerifiedUser()
+        && workspaceMemberExists(buildingId)
+        && canUpdateLedgerSectionWithData(workspaceMemberData(buildingId), sectionId);
+    }
+
+    // --- VALIDATION BLUEPRINTS (PILLAR 2) ---
+    function isValidHubUserProfile(data, uid) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'preferredLocale', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'preferredLocale', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid == uid && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.preferredLocale is string && data.preferredLocale.size() <= 5
+        && (data.preferredLocale == 'ar' || data.preferredLocale == 'en')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBuildingLink(data, buildingId) {
+      return data.keys().hasAll(['buildingId', 'buildingName', 'roleHint', 'status', 'mode', 'linkedAt'])
+        && data.keys().hasOnly(['buildingId', 'buildingName', 'roleHint', 'status', 'mode', 'linkedAt', 'sovereignProjectId', 'sovereignConfig'])
+        && data.buildingId is string && data.buildingId == buildingId && isValidId(data.buildingId)
+        && data.buildingName is string && data.buildingName.size() >= 2 && data.buildingName.size() <= 140
+        && isValidRole(data.roleHint)
+        && data.status is string && data.status.size() <= 16
+        && (data.status == 'active' || data.status == 'pending' || data.status == 'revoked')
+        && data.mode is string && data.mode.size() <= 32
+        && (data.mode == 'spark-live' || data.mode == 'sovereign-blaze')
+        && data.linkedAt is string && data.linkedAt.size() >= 8 && data.linkedAt.size() <= 40
+        && (!('sovereignProjectId' in data) || (data.sovereignProjectId is string && isValidId(data.sovereignProjectId)))
+        && (!('sovereignConfig' in data) || (
+          data.sovereignConfig is map
+          && data.sovereignConfig.keys().hasAll(['apiKey', 'authDomain', 'projectId', 'appId'])
+          && data.sovereignConfig.keys().hasOnly(['apiKey', 'authDomain', 'projectId', 'appId', 'storageBucket', 'firestoreDatabaseId', 'region'])
+        ));
+    }
+
+    function isValidSovereignProject(data, projectId) {
+      return data.keys().hasAll(['projectId', 'buildingName', 'publicConfig', 'updatedAt'])
+        && data.keys().hasOnly(['projectId', 'buildingName', 'mode', 'publicConfig', 'updatedAt'])
+        && data.projectId is string && data.projectId == projectId && isValidId(data.projectId)
+        && data.buildingName is string && data.buildingName.size() >= 1 && data.buildingName.size() <= 140
+        && (!('mode' in data) || (data.mode is string && data.mode in ['spark', 'blaze', 'spark-live', 'sovereign-blaze']))
+        && data.publicConfig is map
+        && data.publicConfig.keys().hasAll(['apiKey', 'authDomain', 'projectId', 'appId'])
+        && data.publicConfig.keys().hasOnly(['apiKey', 'authDomain', 'projectId', 'appId', 'storageBucket', 'firestoreDatabaseId', 'region'])
+        && data.publicConfig.projectId is string && data.publicConfig.projectId == projectId
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSparkWorkspace(data, buildingId) {
+      return data.keys().hasAll([
+          'buildingId', 'ownerUid', 'name', 'district', 'city', 'address',
+          'associationName', 'totalFloors', 'builtYear', 'currency',
+          'defaultAllocationMethod', 'receiptPrefix', 'receiptSeqPad',
+          'receiptSequences', 'overdraftPolicy', 'expenseApprovalPolicy',
+          'autoApplyAdvanceCredits', 'openingBalances', 'accountMeta',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'buildingId', 'ownerUid', 'name', 'district', 'city', 'address',
+          'associationName', 'totalFloors', 'builtYear', 'currency',
+          'defaultAllocationMethod', 'receiptPrefix', 'receiptSeqPad',
+          'receiptSequences', 'overdraftPolicy', 'expenseApprovalPolicy',
+          'autoApplyAdvanceCredits', 'openingBalances', 'accountMeta',
+          'createdAt', 'updatedAt'
+        ])
+        && data.buildingId is string && data.buildingId == buildingId && isValidId(data.buildingId)
+        && data.ownerUid is string && isValidId(data.ownerUid)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && data.district is string && data.district.size() <= 100
+        && data.city is string && data.city.size() >= 2 && data.city.size() <= 100
+        && data.address is string && data.address.size() <= 240
+        && data.associationName is string && data.associationName.size() >= 2 && data.associationName.size() <= 160
+        && data.totalFloors is number && data.totalFloors >= 1 && data.totalFloors <= 200
+        && data.builtYear is number && data.builtYear >= 1900 && data.builtYear <= 2100
+        && data.currency is string && data.currency.size() >= 2 && data.currency.size() <= 8
+        && data.defaultAllocationMethod is string && data.defaultAllocationMethod.size() <= 24
+        && data.receiptPrefix is string && data.receiptPrefix.size() >= 1 && data.receiptPrefix.size() <= 16
+        && data.receiptSeqPad is number && data.receiptSeqPad >= 2 && data.receiptSeqPad <= 8
+        && data.receiptSequences is map
+        && data.overdraftPolicy is map
+        && data.expenseApprovalPolicy is map
+        && data.autoApplyAdvanceCredits is bool
+        && data.openingBalances is map
+        && data.accountMeta is map
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceMember(data, memberUid) {
+      return data.keys().hasAll(['uid', 'name', 'role', 'unitSummary', 'status', 'joinedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'email', 'role', 'unitSummary', 'status', 'inviteCode', 'joinedAt', 'updatedAt'])
+        && data.uid is string && data.uid == memberUid && isValidId(data.uid)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && isValidRole(data.role)
+        && data.unitSummary is string && data.unitSummary.size() <= 120
+        && data.status is string && data.status.size() <= 16 && (data.status == 'active' || data.status == 'revoked')
+        && (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() <= 64))
+        && data.joinedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLedgerSection(data, buildingId, sectionId) {
+      return data.keys().hasAll(['sectionId', 'buildingId', 'items', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['sectionId', 'buildingId', 'items', 'updatedByUid', 'updatedAt'])
+        && data.sectionId is string && data.sectionId == sectionId && data.sectionId.size() <= 24
+        && sectionId in ['units', 'people', 'charges', 'payments', 'expenses', 'operations', 'governance']
+        && data.buildingId is string && data.buildingId == buildingId && isValidId(data.buildingId)
+        && data.items is list && data.items.size() <= 500
+        && (data.items.size() == 0 || data.items[0] is map)
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkspaceInvite(data, buildingId, inviteCode) {
+      return data.keys().hasAll(['code', 'buildingId', 'buildingName', 'role', 'unitCode', 'note', 'status', 'expiresAt', 'createdByUid', 'createdAt'])
+        && data.keys().hasOnly(['code', 'buildingId', 'buildingName', 'role', 'unitCode', 'note', 'status', 'expiresAt', 'createdByUid', 'createdAt', 'usedByUid', 'usedAt'])
+        && data.code is string && data.code == inviteCode && isValidId(data.code) && data.code.size() >= 4 && data.code.size() <= 64
+        && data.buildingId is string && data.buildingId == buildingId && isValidId(data.buildingId)
+        && data.buildingName is string && data.buildingName.size() >= 2 && data.buildingName.size() <= 140
+        && isValidRole(data.role)
+        && data.unitCode is string && data.unitCode.size() <= 32
+        && data.note is string && data.note.size() <= 200
+        && data.status is string && data.status.size() <= 16 && (data.status == 'active' || data.status == 'revoked' || data.status == 'used')
+        && data.expiresAt is string && data.expiresAt.size() >= 8 && data.expiresAt.size() <= 40
+        && data.createdByUid is string && isValidId(data.createdByUid)
+        && data.createdAt is timestamp
+        && (!('usedByUid' in data) || (data.usedByUid is string && isValidId(data.usedByUid)))
+        && (!('usedAt' in data) || data.usedAt is timestamp);
+    }
+
+    function isValidPaymentSubmission(data, submissionId) {
+      return data.keys().hasAll(['submissionId', 'submittedByUid', 'unitId', 'ownerId', 'period', 'amountEgp', 'amountMinor', 'method', 'referenceNumber', 'submittedAt', 'status', 'accountId', 'createdAt'])
+        && data.keys().hasOnly([
+          'submissionId', 'submittedByUid', 'unitId', 'ownerId', 'period',
+          'amountEgp', 'amountMinor', 'method', 'referenceNumber', 'submittedAt',
+          'status', 'accountId', 'notes', 'proofPreviewDataUrl', 'rejectionReason',
+          'firstApprovedByUid', 'firstApprovedByRole', 'firstApprovedByName', 'firstApprovedAt',
+          'secondApprovedByUid', 'secondApprovedByRole', 'secondApprovedByName', 'secondApprovedAt',
+          'createdAt'
+        ])
+        && data.submissionId is string && data.submissionId == submissionId && isValidId(data.submissionId)
+        && data.submittedByUid is string && isValidId(data.submittedByUid)
+        && data.unitId is string && data.unitId.size() >= 1 && data.unitId.size() <= 128
+        && data.ownerId is string && data.ownerId.size() >= 1 && data.ownerId.size() <= 128
+        && data.period is string && data.period.size() >= 4 && data.period.size() <= 16
+        && data.amountEgp is number && data.amountEgp > 0 && data.amountEgp <= 100000000
+        && data.amountMinor is number && data.amountMinor > 0 && data.amountMinor <= 10000000000
+        && data.method is string && data.method.size() >= 2 && data.method.size() <= 40
+        && data.referenceNumber is string && data.referenceNumber.size() >= 1 && data.referenceNumber.size() <= 80
+        && data.submittedAt is string && data.submittedAt.size() >= 8 && data.submittedAt.size() <= 40
+        && data.status is string && data.status.size() <= 40
+        && (data.status == 'قيد المراجعة' || data.status == 'بانتظار الاعتماد الثاني' || data.status == 'معتمد' || data.status == 'مرفوض')
+        && data.accountId is string && data.accountId.size() <= 16 && (data.accountId == 'cash' || data.accountId == 'bank' || data.accountId == 'reserve')
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 400))
+        && (!('proofPreviewDataUrl' in data) || (data.proofPreviewDataUrl is string && data.proofPreviewDataUrl.size() <= 350000))
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300))
+        && (!('firstApprovedByUid' in data) || (data.firstApprovedByUid is string && isValidId(data.firstApprovedByUid)))
+        && (!('firstApprovedByRole' in data) || (data.firstApprovedByRole is string && data.firstApprovedByRole.size() <= 60))
+        && (!('firstApprovedByName' in data) || (data.firstApprovedByName is string && data.firstApprovedByName.size() <= 120))
+        && (!('firstApprovedAt' in data) || (data.firstApprovedAt is string && data.firstApprovedAt.size() <= 40))
+        && (!('secondApprovedByUid' in data) || (data.secondApprovedByUid is string && isValidId(data.secondApprovedByUid)))
+        && (!('secondApprovedByRole' in data) || (data.secondApprovedByRole is string && data.secondApprovedByRole.size() <= 60))
+        && (!('secondApprovedByName' in data) || (data.secondApprovedByName is string && data.secondApprovedByName.size() <= 120))
+        && (!('secondApprovedAt' in data) || (data.secondApprovedAt is string && data.secondApprovedAt.size() <= 40))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMaintenanceTicket(data, ticketId) {
+      return data.keys().hasAll(['ticketId', 'ticketCode', 'title', 'area', 'priority', 'status', 'reportedBy', 'reportedByUid', 'reportedAt', 'estimatedCostEgp', 'createdAt'])
+        && data.keys().hasOnly(['ticketId', 'ticketCode', 'title', 'area', 'priority', 'status', 'reportedBy', 'reportedByUid', 'reportedAt', 'estimatedCostEgp', 'photoDataUrl', 'assignedTo', 'closedAt', 'updatedAt', 'createdAt'])
+        && data.ticketId is string && data.ticketId == ticketId && isValidId(data.ticketId)
+        && data.ticketCode is string && data.ticketCode.size() >= 2 && data.ticketCode.size() <= 32
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 160
+        && data.area is string && data.area.size() >= 1 && data.area.size() <= 100
+        && data.priority is string && data.priority.size() >= 2 && data.priority.size() <= 24
+        && data.status is string && data.status.size() >= 2 && data.status.size() <= 24
+        && data.reportedBy is string && data.reportedBy.size() >= 1 && data.reportedBy.size() <= 120
+        && data.reportedByUid is string && isValidId(data.reportedByUid)
+        && data.reportedAt is string && data.reportedAt.size() >= 8 && data.reportedAt.size() <= 40
+        && data.estimatedCostEgp is number && data.estimatedCostEgp >= 0 && data.estimatedCostEgp <= 100000000
+        && (!('photoDataUrl' in data) || (data.photoDataUrl is string && data.photoDataUrl.size() <= 350000))
+        && (!('assignedTo' in data) || (data.assignedTo is string && data.assignedTo.size() <= 120))
+        && (!('closedAt' in data) || (data.closedAt is string && data.closedAt.size() <= 40))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40))
+        && data.createdAt is timestamp;
+    }
+
+    // --- 1. USER PROFILE & BUILDING LINKS (STRICT SELF-ONLY) ---
+    match /users/{uid} {
+      allow list: if false;
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidHubUserProfile(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid)
+        && isOwner(uid)
+        && isValidHubUserProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'preferredLocale', 'updatedAt']);
+      allow delete: if false;
+
+      match /buildingLinks/{buildingId} {
+        allow get: if isValidId(uid) && isValidId(buildingId) && isOwner(uid);
+        allow list: if isValidId(uid) && isOwner(uid);
+        // Pillar 7 Atomicity Guarantee: Workspaces require active membership; Sovereign client projects store only public routing metadata
+        allow create, update: if isValidId(uid)
+          && isValidId(buildingId)
+          && isOwner(uid)
+          && isValidBuildingLink(incoming(), buildingId)
+          && incoming().mode == 'spark-live'
+          && (
+            ('sovereignProjectId' in incoming() && 'sovereignConfig' in incoming()) ||
+            (
+              existsAfter(/databases/$(database)/documents/workspaces/$(buildingId)/members/$(uid))
+              && getAfter(/databases/$(database)/documents/workspaces/$(buildingId)/members/$(uid)).data.status == 'active'
+            )
+          );
+        allow delete: if isValidId(uid) && isValidId(buildingId) && isOwner(uid);
+      }
+
+      // Per-client Sovereign Firebase project public routing configs (strict self-only, zero financial data)
+      match /sovereignProjects/{projectId} {
+        allow get: if isValidId(uid) && isValidId(projectId) && isOwner(uid);
+        allow list: if isValidId(uid) && isOwner(uid);
+        allow create, update: if isValidId(uid)
+          && isValidId(projectId)
+          && isOwner(uid)
+          && isValidSovereignProject(incoming(), projectId)
+          && incoming().updatedAt == request.time;
+        allow delete: if isValidId(uid) && isValidId(projectId) && isOwner(uid);
+      }
+    }
+
+    // --- 2. BUILDING WORKSPACES (ISOLATED PER BUILDING, STRICT MEMBERSHIP RBAC) ---
+    match /workspaces/{buildingId} {
+      allow list: if false;
+      allow get: if isValidId(buildingId) && isActiveWorkspaceMember(buildingId);
+      allow create: if isValidId(buildingId)
+        && isVerifiedUser()
+        && isValidSparkWorkspace(incoming(), buildingId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/workspaces/$(buildingId)/members/$(request.auth.uid));
+      allow update: if isValidId(buildingId)
+        && isValidSparkWorkspace(incoming(), buildingId)
+        && isWorkspaceFinanceAdmin(buildingId)
+        && incoming().buildingId == existing().buildingId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'district', 'city', 'address', 'associationName',
+          'totalFloors', 'builtYear', 'currency', 'defaultAllocationMethod',
+          'receiptPrefix', 'receiptSeqPad', 'receiptSequences',
+          'overdraftPolicy', 'expenseApprovalPolicy',
+          'autoApplyAdvanceCredits', 'openingBalances', 'accountMeta',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // Master RBAC Members Subcollection (PII-isolated: self read first, board/finance read & list all)
+      match /members/{memberUid} {
+        allow get: if isValidId(buildingId) && isValidId(memberUid)
+          && (isOwner(memberUid) || isWorkspaceBoardOrFinance(buildingId));
+        allow list: if isValidId(buildingId) && isWorkspaceBoardOrFinance(buildingId);
+
+        // Create: initial creator bootstrapping themselves as president atomically, joining via single-use active invite, or president adding directly
+        allow create: if isValidId(buildingId)
+          && isValidId(memberUid)
+          && isVerifiedUser()
+          && isValidWorkspaceMember(incoming(), memberUid)
+          && incoming().joinedAt == request.time
+          && incoming().updatedAt == request.time
+          && incoming().status == 'active'
+          && (
+            // Path A: Workspace creator self-bootstrapping as association_president in same atomic batch
+            (
+              memberUid == request.auth.uid
+              && incoming().role == 'association_president'
+              && existsAfter(/databases/$(database)/documents/workspaces/$(buildingId))
+              && getAfter(/databases/$(database)/documents/workspaces/$(buildingId)).data.ownerUid == request.auth.uid
+            ) ||
+            // Path B: Invitee redeeming an active invite code (cannot escalate beyond invite.role AND must burn invite to 'used' atomically)
+            (
+              memberUid == request.auth.uid
+              && 'inviteCode' in incoming()
+              && isValidId(incoming().inviteCode)
+              && exists(/databases/$(database)/documents/workspaces/$(buildingId)/invites/$(incoming().inviteCode))
+              && get(/databases/$(database)/documents/workspaces/$(buildingId)/invites/$(incoming().inviteCode)).data.status == 'active'
+              && get(/databases/$(database)/documents/workspaces/$(buildingId)/invites/$(incoming().inviteCode)).data.role == incoming().role
+              && getAfter(/databases/$(database)/documents/workspaces/$(buildingId)/invites/$(incoming().inviteCode)).data.status == 'used'
+              && getAfter(/databases/$(database)/documents/workspaces/$(buildingId)/invites/$(incoming().inviteCode)).data.usedByUid == request.auth.uid
+            ) ||
+            // Path C: Existing president adding a member directly
+            isWorkspacePresident(buildingId)
+          );
+
+        allow update: if isValidId(buildingId)
+          && isValidId(memberUid)
+          && isValidWorkspaceMember(incoming(), memberUid)
+          && isWorkspacePresident(buildingId)
+          && incoming().uid == existing().uid
+          && incoming().joinedAt == existing().joinedAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'unitSummary', 'name', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      // Financial & Operational Ledger Sections (single-read per-role isolation)
+      match /ledger/{sectionId} {
+        allow get: if isValidId(buildingId) && isValidId(sectionId) && canReadLedgerSection(buildingId, sectionId);
+        allow list: if isValidId(buildingId) && isWorkspaceBoardOrFinance(buildingId);
+        allow create: if isValidId(buildingId)
+          && isValidId(sectionId)
+          && isVerifiedUser()
+          && isValidLedgerSection(incoming(), buildingId, sectionId)
+          && incoming().updatedAt == request.time
+          && (
+            isWorkspaceFinanceAdmin(buildingId) ||
+            (
+              existsAfter(/databases/$(database)/documents/workspaces/$(buildingId))
+              && getAfter(/databases/$(database)/documents/workspaces/$(buildingId)).data.ownerUid == request.auth.uid
+            )
+          );
+        allow update: if isValidId(buildingId)
+          && isValidId(sectionId)
+          && isValidLedgerSection(incoming(), buildingId, sectionId)
+          && incoming().sectionId == existing().sectionId
+          && incoming().buildingId == existing().buildingId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['items', 'updatedByUid', 'updatedAt'])
+          && canUpdateLedgerSection(buildingId, sectionId);
+        allow delete: if false;
+      }
+
+      // Invitations (non-listable by outsiders; specific code readable by signed-in user to redeem once)
+      match /invites/{inviteCode} {
+        allow get: if isValidId(buildingId) && isValidId(inviteCode) && isVerifiedUser();
+        allow list: if isValidId(buildingId) && isWorkspaceBoardOrFinance(buildingId);
+        allow create: if isValidId(buildingId)
+          && isValidId(inviteCode)
+          && isWorkspaceFinanceAdmin(buildingId)
+          && isValidWorkspaceInvite(incoming(), buildingId, inviteCode)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(buildingId)
+          && isValidId(inviteCode)
+          && isValidWorkspaceInvite(incoming(), buildingId, inviteCode)
+          && incoming().code == existing().code
+          && incoming().buildingId == existing().buildingId
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && (
+            (isWorkspaceFinanceAdmin(buildingId) && incoming().diff(existing()).affectedKeys().hasOnly(['status'])) ||
+            (
+              isVerifiedUser()
+              && existing().status == 'active'
+              && incoming().status == 'used'
+              && incoming().usedByUid == request.auth.uid
+              && incoming().usedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'usedByUid', 'usedAt'])
+              && existsAfter(/databases/$(database)/documents/workspaces/$(buildingId)/members/$(request.auth.uid))
+            )
+          );
+        allow delete: if isValidId(buildingId) && isValidId(inviteCode) && isWorkspacePresident(buildingId);
+      }
+
+      // Resident Payment Submissions (Separation of Duties + Reopen on Reversal)
+      match /submissions/{submissionId} {
+        allow get: if isValidId(buildingId) && isValidId(submissionId)
+          && isActiveWorkspaceMember(buildingId)
+          && (hasWorkspaceRoleData(workspaceMemberData(buildingId), ['association_president', 'treasurer', 'manager'])
+              || existing().submittedByUid == request.auth.uid);
+        allow list: if isValidId(buildingId)
+          && isActiveWorkspaceMember(buildingId)
+          && (hasWorkspaceRoleData(workspaceMemberData(buildingId), ['association_president', 'treasurer', 'manager'])
+              || resource.data.submittedByUid == request.auth.uid);
+        allow create: if isValidId(buildingId)
+          && isValidId(submissionId)
+          && isActiveWorkspaceMember(buildingId)
+          && isValidPaymentSubmission(incoming(), submissionId)
+          && incoming().submittedByUid == request.auth.uid
+          && incoming().status == 'قيد المراجعة'
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(buildingId)
+          && isValidId(submissionId)
+          && isValidPaymentSubmission(incoming(), submissionId)
+          && isWorkspaceFinanceAdmin(buildingId)
+          && incoming().submissionId == existing().submissionId
+          && incoming().submittedByUid == existing().submittedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'rejectionReason',
+            'firstApprovedByUid', 'firstApprovedByRole', 'firstApprovedByName', 'firstApprovedAt',
+            'secondApprovedByUid', 'secondApprovedByRole', 'secondApprovedByName', 'secondApprovedAt'
+          ])
+          && (
+            (existing().status == 'قيد المراجعة' && incoming().status == 'معتمد' && existing().submittedByUid != request.auth.uid) ||
+            (existing().status == 'قيد المراجعة' && incoming().status == 'بانتظار الاعتماد الثاني' && existing().submittedByUid != request.auth.uid && incoming().firstApprovedByUid == request.auth.uid) ||
+            (existing().status == 'بانتظار الاعتماد الثاني' && incoming().status == 'معتمد' && existing().submittedByUid != request.auth.uid && (!('firstApprovedByUid' in existing()) || existing().firstApprovedByUid != request.auth.uid) && incoming().secondApprovedByUid == request.auth.uid) ||
+            ((existing().status == 'قيد المراجعة' || existing().status == 'بانتظار الاعتماد الثاني') && incoming().status == 'مرفوض') ||
+            (existing().status == 'معتمد' && incoming().status == 'قيد المراجعة')
+          );
+        allow delete: if isValidId(buildingId) && isValidId(submissionId) && isWorkspacePresident(buildingId);
+      }
+
+      // Maintenance Tickets (photos, assignee, closedAt; role-isolated reads)
+      match /tickets/{ticketId} {
+        allow get: if isValidId(buildingId) && isValidId(ticketId)
+          && isActiveWorkspaceMember(buildingId)
+          && (hasWorkspaceRoleData(workspaceMemberData(buildingId), ['association_president', 'treasurer', 'manager'])
+              || existing().reportedByUid == request.auth.uid);
+        allow list: if isValidId(buildingId)
+          && isActiveWorkspaceMember(buildingId)
+          && (hasWorkspaceRoleData(workspaceMemberData(buildingId), ['association_president', 'treasurer', 'manager'])
+              || resource.data.reportedByUid == request.auth.uid);
+        allow create: if isValidId(buildingId)
+          && isValidId(ticketId)
+          && isActiveWorkspaceMember(buildingId)
+          && isValidMaintenanceTicket(incoming(), ticketId)
+          && incoming().reportedByUid == request.auth.uid
+          && incoming().createdAt == request.time;
+        allow update: if isValidId(buildingId)
+          && isValidId(ticketId)
+          && isValidMaintenanceTicket(incoming(), ticketId)
+          && isWorkspaceBoardOrFinance(buildingId)
+          && incoming().ticketId == existing().ticketId
+          && incoming().reportedByUid == existing().reportedByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'area', 'priority', 'status', 'estimatedCostEgp', 'photoDataUrl', 'assignedTo', 'closedAt', 'updatedAt']);
+        allow delete: if isValidId(buildingId) && isValidId(ticketId) && isWorkspacePresident(buildingId);
+      }
+    }
+
+    // --- 3. SOVEREIGN BLAZE ROUTING DIRECTORY (NO COLLECTION LISTING) ---
+    match /buildings/{buildingId} {
+      allow list: if false;
+      allow get: if isValidId(buildingId)
+        && isVerifiedUser()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid)/buildingLinks/$(buildingId));
+      allow create, update, delete: if false;
+    }
+
+    // --- 4. SERVER-ONLY PAIRING SESSIONS, PROJECT DEDUP LOCKS & HUB AUDIT LOGS ---
+    match /pairingSessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    match /pairedTenantProjects/{projectId} {
+      allow read, write: if false;
+    }
+
+    match /hubAuditLogs/{logId} {
+      allow read, write: if false;
+    }
+  }
+}

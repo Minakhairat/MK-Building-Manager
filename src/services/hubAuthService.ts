@@ -2,17 +2,12 @@ import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   GoogleAuthProvider,
   browserPopupRedirectResolver,
-  createUserWithEmailAndPassword,
   getAuth,
   indexedDBLocalPersistence,
   initializeAuth,
   onAuthStateChanged,
-  sendEmailVerification,
-  sendPasswordResetEmail,
-  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
-  updateProfile,
   type Auth,
   type User,
 } from 'firebase/auth';
@@ -35,13 +30,13 @@ import {
 } from './hubFirestoreError';
 
 /**
- * MK Building Manager — Central Hub Identity Service (Split Persistence Model, E1-DEF-001)
+ * MK Building Manager — Central Hub Identity Service (Google-Only Live Auth)
  *
  * Security Architecture:
+ * - Live authentication uses Google Sign-In exclusively (zero password credentials).
  * - Hub Auth uses `indexedDBLocalPersistence` strictly for Global Identity convenience
  *   (name, email, building directory links).
  * - Hub Auth NEVER stores or accesses any customer building's financial ledger or documents.
- * - Switching to a building exchanges the Hub ID token for an in-memory Tenant Auth session.
  */
 
 const HUB_APP_NAME = 'mk-building-manager-app';
@@ -128,9 +123,6 @@ function initHubSdk(cfg: HubPublicConfig): {
       HUB_APP_NAME
     );
 
-  // Split persistence policy: Hub identity persists across PWA restarts for smooth UX;
-  // Tenant financial sessions NEVER persist to disk (strictly inMemoryPersistence).
-  // Include browserPopupRedirectResolver so signInWithPopup works reliably without auth/argument-error.
   let auth: Auth;
   try {
     auth = initializeAuth(app, {
@@ -200,14 +192,13 @@ export function subscribeHubAuth(callback: (user: HubUserProfile | null) => void
     return onAuthStateChanged(auth, (u) => {
       if (u && u.emailVerified) {
         void syncHubUserProfile(db, auth, u).catch(() => {
-          // Structured error already logged by handleFirestoreError
+          // Non-fatal background profile sync
         });
       }
       callback(toProfile(u));
     });
   }
 
-  // Async fallback for Firebase Hosting `/__/firebase/init.json` auto-discovery
   let unsub: (() => void) | null = null;
   let cancelled = false;
   void ensureHubReady().then((sdk) => {
@@ -219,7 +210,7 @@ export function subscribeHubAuth(callback: (user: HubUserProfile | null) => void
     unsub = onAuthStateChanged(sdk.auth, (u) => {
       if (u && u.emailVerified) {
         void syncHubUserProfile(sdk.db, sdk.auth, u).catch(() => {
-          // Structured error already logged by handleFirestoreError
+          // Non-fatal background profile sync
         });
       }
       callback(toProfile(u));
@@ -240,7 +231,7 @@ export function translateFirebaseAuthError(error: unknown): string {
   const rawMessage = error instanceof Error ? error.message : String(error ?? '');
 
   if (code === 'auth/operation-not-allowed' || rawMessage.includes('auth/operation-not-allowed')) {
-    return 'تسجيل الدخول بالبريد وكلمة المرور غير مفعّل حاليًا على الخادم. يرجى استخدام زر «المتابعة بحساب جوجل».';
+    return 'مزوّد تسجيل الدخول بحساب Google غير مفعّل في مشروع Firebase. فعّله من Authentication ← Sign-in method.';
   }
   if (code === 'auth/popup-blocked' || rawMessage.includes('auth/popup-blocked')) {
     return 'قام المتصفح بحظر نافذة تسجيل الدخول. يرجى السماح بالنوافذ المنبثقة ثم المحاولة مرة أخرى.';
@@ -255,28 +246,11 @@ export function translateFirebaseAuthError(error: unknown): string {
   if (code === 'auth/network-request-failed' || rawMessage.includes('auth/network-request-failed')) {
     return 'تعذر الاتصال بالخادم. يرجى التحقق من اتصال الإنترنت والمحاولة مرة أخرى.';
   }
-  if (
-    code === 'auth/invalid-credential' ||
-    code === 'auth/wrong-password' ||
-    code === 'auth/user-not-found' ||
-    rawMessage.includes('auth/invalid-credential')
-  ) {
-    return 'البريد الإلكتروني أو كلمة المرور غير صحيحة.';
-  }
-  if (code === 'auth/invalid-email' || rawMessage.includes('auth/invalid-email')) {
-    return 'صيغة البريد الإلكتروني غير صحيحة.';
-  }
-  if (code === 'auth/email-already-in-use' || rawMessage.includes('auth/email-already-in-use')) {
-    return 'هذا البريد الإلكتروني مسجل مسبقًا. يرجى تسجيل الدخول أو استعادة كلمة المرور.';
-  }
-  if (code === 'auth/weak-password' || rawMessage.includes('auth/weak-password')) {
-    return 'كلمة المرور ضعيفة جدًا؛ يجب ألا تقل عن 8 أحرف.';
-  }
   if (code === 'auth/too-many-requests' || rawMessage.includes('auth/too-many-requests')) {
     return 'تم إجراء محاولات متكررة أكثر من المسموح. يرجى الانتظار بضع دقائق ثم المحاولة مجددًا.';
   }
   if (code === 'auth/unauthorized-domain' || rawMessage.includes('auth/unauthorized-domain')) {
-    return 'النطاق الحالي غير مصرح به في إعدادات Firebase Authentication.';
+    return 'النطاق الحالي غير مصرح به في إعدادات Firebase Authentication (أضفه في Authorized domains).';
   }
   if (code === 'auth/user-disabled' || rawMessage.includes('auth/user-disabled')) {
     return 'تم تعطيل هذا الحساب. يرجى التواصل مع إدارة المنصة.';
@@ -284,69 +258,27 @@ export function translateFirebaseAuthError(error: unknown): string {
   if (rawMessage && /[\u0600-\u06FF]/.test(rawMessage)) {
     return rawMessage;
   }
-  return 'تعذر إتمام عملية المصادقة حاليًا. يرجى المحاولة مرة أخرى أو الدخول بحساب جوجل.';
-}
-
-export async function signUpWithHubEmail(params: {
-  fullName: string;
-  email: string;
-  password: string;
-}): Promise<HubUserProfile> {
-  const sdk = await ensureHubReady();
-  if (!sdk) {
-    throw new Error('منصة الربط السحابي غير مفعلة في وضع العرض التجريبي.');
-  }
-  try {
-    const cred = await createUserWithEmailAndPassword(sdk.auth, params.email.trim(), params.password);
-    await updateProfile(cred.user, { displayName: params.fullName.trim() });
-    await sendEmailVerification(cred.user);
-    return toProfile(cred.user)!;
-  } catch (error) {
-    throw new Error(translateFirebaseAuthError(error));
-  }
-}
-
-export async function signInWithHubEmail(email: string, password: string): Promise<HubUserProfile> {
-  const sdk = await ensureHubReady();
-  if (!sdk) {
-    throw new Error('منصة الربط السحابي غير مفعلة في وضع العرض التجريبي.');
-  }
-  try {
-    const cred = await signInWithEmailAndPassword(sdk.auth, email.trim(), password);
-    if (cred.user.emailVerified) {
-      await syncHubUserProfile(sdk.db, sdk.auth, cred.user);
-    }
-    return toProfile(cred.user)!;
-  } catch (error) {
-    throw new Error(translateFirebaseAuthError(error));
-  }
+  return 'تعذر إتمام تسجيل الدخول بحساب Google حاليًا. يرجى المحاولة مرة أخرى.';
 }
 
 export async function signInWithHubGoogle(): Promise<HubUserProfile> {
   const sdk = await ensureHubReady();
   if (!sdk) {
-    throw new Error('منصة الربط السحابي غير مفعلة في وضع العرض التجريبي.');
+    throw new Error('تعذر تهيئة خدمة تسجيل الدخول بحساب Google حاليًا. تحقق من إعدادات المشروع أو حدّث الصفحة.');
   }
   try {
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
     const cred = await signInWithPopup(sdk.auth, provider, browserPopupRedirectResolver);
+    // Keep profile sync non-fatal so a transient Firestore error never poisons a completed Google sign-in
     if (cred.user.emailVerified) {
-      await syncHubUserProfile(sdk.db, sdk.auth, cred.user);
+      try {
+        await syncHubUserProfile(sdk.db, sdk.auth, cred.user);
+      } catch {
+        // Non-fatal: auth succeeded cleanly
+      }
     }
     return toProfile(cred.user)!;
-  } catch (error) {
-    throw new Error(translateFirebaseAuthError(error));
-  }
-}
-
-export async function requestHubPasswordReset(email: string): Promise<void> {
-  const sdk = await ensureHubReady();
-  if (!sdk) {
-    throw new Error('منصة الربط السحابي غير مفعلة في وضع العرض التجريبي.');
-  }
-  try {
-    await sendPasswordResetEmail(sdk.auth, email.trim());
   } catch (error) {
     throw new Error(translateFirebaseAuthError(error));
   }
@@ -368,7 +300,7 @@ export async function signOutHub(): Promise<void> {
 export async function callHubFunction<TReq, TRes>(name: string, payload: TReq): Promise<TRes> {
   const sdk = await ensureHubReady();
   if (!sdk) {
-    throw new Error('منصة الربط السحابي غير مفعلة في وضع العرض التجريبي.');
+    throw new Error('تعذر الاتصال بخدمة الربط السحابي حاليًا. تأكد من إعداد مشروع Firebase.');
   }
   const fn = httpsCallable<TReq, TRes>(sdk.functions, name);
   const res = await fn(payload);

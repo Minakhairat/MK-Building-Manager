@@ -546,12 +546,14 @@ export async function subscribeSparkWorkspace(
 
   // 3. Ledger sections — strictly scoped by role to match Firestore Security Rules
   // Tenants NEVER read building-wide expenses, governance, or other owners' PII (people)
+  const isAuditorRole = initialMember.role === 'auditor';
   const isTenantRole = initialMember.role === 'tenant';
-  const allowedLedgerSections: LedgerSectionId[] = isBoardOrFinance
-    ? ['units', 'people', 'charges', 'payments', 'expenses', 'operations', 'governance']
-    : isTenantRole
-      ? ['units', 'charges', 'payments']
-      : ['units', 'people', 'charges', 'payments', 'governance'];
+  const allowedLedgerSections: LedgerSectionId[] =
+    isBoardOrFinance || isAuditorRole
+      ? ['units', 'people', 'charges', 'payments', 'expenses', 'operations', 'governance']
+      : isTenantRole
+        ? ['units', 'charges', 'payments']
+        : ['units', 'people', 'charges', 'payments', 'governance'];
 
   for (const secId of allowedLedgerSections) {
     unsubs.push(
@@ -633,6 +635,19 @@ export async function subscribeSparkWorkspace(
   }
 
   // 4. Members subcollection (board & finance only)
+  const formatFirestoreDate = (val: unknown): string | undefined => {
+    if (!val) return undefined;
+    if (typeof val === 'string') return val.slice(0, 10);
+    if (typeof val === 'object' && val !== null && 'toDate' in val && typeof (val as { toDate: unknown }).toDate === 'function') {
+      try {
+        return (val as { toDate: () => Date }).toDate().toISOString().slice(0, 10);
+      } catch {
+        return undefined;
+      }
+    }
+    return undefined;
+  };
+
   if (isBoardOrFinance) {
     unsubs.push(
       onSnapshot(
@@ -641,12 +656,20 @@ export async function subscribeSparkWorkspace(
           state.memberships = snap.docs.map((d): BuildingMembership => {
             const m = d.data();
             const roleLabel = mapBackendRoleToUiRole(String(m.role ?? 'owner'));
+            const emailStr = typeof m.email === 'string' && m.email.trim() ? m.email.trim() : undefined;
+            const nameStr =
+              typeof m.name === 'string' && m.name.trim()
+                ? m.name.trim()
+                : emailStr ?? 'عضو';
             return {
               id: d.id,
-              name: String(m.name ?? 'عضو'),
+              name: nameStr,
+              email: emailStr,
               role: roleLabel as BuildingMembership['role'],
               unitSummary: String(m.unitSummary ?? '—'),
               status: m.status === 'active' ? 'نشط' : 'موقوف',
+              joinedAt: formatFirestoreDate(m.joinedAt),
+              updatedAt: formatFirestoreDate(m.updatedAt),
             };
           });
           emit();
@@ -669,23 +692,17 @@ export async function subscribeSparkWorkspace(
               used: 'مستخدمة',
               revoked: 'مستخدمة',
             };
-            const invRoleMap: Record<string, Invitation['role']> = {
-              tenant: 'مستأجر',
-              manager: 'عضو مجلس',
-              treasurer: 'عضو مجلس',
-              association_president: 'عضو مجلس',
-              owner: 'مالك',
-            };
             return {
               id: d.id,
               code: String(inv.code ?? d.id),
               inviteeName: String(inv.note || 'عضو مدعو'),
               phone: '',
-              role: invRoleMap[String(inv.role ?? 'owner')] ?? 'مالك',
+              role: mapBackendRoleToUiRole(String(inv.role ?? 'owner')),
               unitCode: String(inv.unitCode ?? ''),
               expiresAt: String(inv.expiresAt ?? today),
               status: statusMap[String(inv.status)] ?? 'نشطة',
               usedByUid: inv.usedByUid ? String(inv.usedByUid) : undefined,
+              usedAt: formatFirestoreDate(inv.usedAt),
             };
           });
           emit();

@@ -1,5 +1,11 @@
 import { deleteApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, type Auth } from 'firebase/auth';
+import {
+  browserPopupRedirectResolver,
+  getAuth,
+  GoogleAuthProvider,
+  signInWithPopup,
+  type Auth,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -23,20 +29,15 @@ import {
 import type { PublicFirebaseWebConfig } from './tenantSessionManager';
 
 /**
- * MK Building Manager — Per-Client Sovereign Firebase Project Connector (Phase 1)
+ * MK Building Manager — Per-Client Sovereign Firebase Project Connector
  *
  * Allows every client / association to run their building on THEIR OWN isolated
  * Firebase project (Spark Free or Blaze) at runtime — with ZERO building financial
  * data stored in the central shared Hub project.
  *
- * Central Hub stores ONLY the non-secret routing map:
- *   /users/{uid}/sovereignProjects/{projectId} -> { projectId, buildingName, publicConfig, mode }
- *
- * Supports:
- *  - Delivery Codes (`MKC-...`)
- *  - Shareable Setup Links (`?cfg=MKC-...`)
- *  - Direct Firebase Web Config JSON paste
- *  - Live connectivity & rules diagnostics for all 5 lifecycle edge cases
+ * Required fields: projectId, apiKey, authDomain, appId
+ * Optional fields: storageBucket, firestoreDatabaseId, buildingName, region, mode
+ * Accepted input formats: MKC-... delivery code, ?cfg=... setup link, or pasted firebaseConfig
  */
 
 export interface SovereignDeliveryPayload {
@@ -74,6 +75,27 @@ export interface SovereignConnectionCheck {
   hint?: string;
 }
 
+export type PreflightStepStatus = 'pass' | 'warn' | 'fail' | 'pending';
+
+export interface SovereignPreflightStep {
+  id: 'fields' | 'firestore' | 'google_auth' | 'authorized_domain' | 'security_rules';
+  label: string;
+  status: PreflightStepStatus;
+  detail: string;
+}
+
+export interface SovereignPreflightReport {
+  ok: boolean;
+  payload?: SovereignDeliveryPayload;
+  error?: string;
+  steps: SovereignPreflightStep[];
+}
+
+export type InitialSovereignConfigResult =
+  | { present: false }
+  | { present: true; ok: true; payload: SovereignDeliveryPayload; raw: string }
+  | { present: true; ok: false; error: string; raw: string };
+
 const DELIVERY_PREFIX = 'MKC-';
 const LOCAL_SOVEREIGN_STORAGE_KEY_PREFIX = 'mk_bm_sovereign_projects_v1_';
 
@@ -100,35 +122,101 @@ function fromBase64Url(encoded: string): string {
 export function validateSovereignPayload(
   raw: unknown
 ): { ok: true; payload: SovereignDeliveryPayload } | { ok: false; error: string } {
-  if (!raw || typeof raw !== 'object') {
-    return { ok: false, error: 'صيغة إعدادات مشروع Firebase غير صالحة.' };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {
+      ok: false,
+      error:
+        'صيغة إعدادات مشروع Firebase غير صالحة. يجب أن تحتوي على الحقول الإلزامية: projectId و apiKey و authDomain و appId.',
+    };
   }
   const obj = raw as Record<string, unknown>;
   const projectId = String(obj.projectId ?? '').trim();
   const apiKey = String(obj.apiKey ?? '').trim();
   const authDomain = String(obj.authDomain ?? '').trim();
   const appId = String(obj.appId ?? '').trim();
-  const storageBucket = String(obj.storageBucket ?? '').trim() || undefined;
-  const firestoreDatabaseId = String(obj.firestoreDatabaseId ?? '').trim() || undefined;
-  const buildingName = String(obj.buildingName ?? '').trim().slice(0, 120) || undefined;
-  const region = String(obj.region ?? '').trim() || undefined;
-  const mode: 'spark-live' | 'sovereign-blaze' =
-    obj.mode === 'sovereign-blaze' ? 'sovereign-blaze' : 'spark-live';
 
+  // Required fields — explicit error naming each missing or invalid field
+  if (!projectId) {
+    return { ok: false, error: 'الحقل الإلزامي «projectId» مفقود.' };
+  }
   if (!/^[a-z0-9][a-z0-9-]{3,62}$/.test(projectId)) {
     return {
       ok: false,
-      error: 'معرّف المشروع (projectId) غير صالح. يجب أن يحتوي على حروف إنجليزية صغيرة وأرقام وشرطات فقط.',
+      error:
+        'الحقل «projectId» غير صالح: يجب أن يحتوي على حروف إنجليزية صغيرة وأرقام وشرطات فقط (4 إلى 63 حرفاً).',
     };
   }
+  if (!apiKey) {
+    return { ok: false, error: 'الحقل الإلزامي «apiKey» مفقود.' };
+  }
   if (apiKey.length < 16 || apiKey.length > 160 || /\s/.test(apiKey)) {
-    return { ok: false, error: 'مفتاح الويب (apiKey) غير مكتمل أو غير صالح.' };
+    return { ok: false, error: 'الحقل «apiKey» غير مكتمل أو يحتوي على مسافات غير صالحة.' };
   }
-  if (!authDomain || authDomain.length > 160 || /[^a-zA-Z0-9.-]/.test(authDomain)) {
-    return { ok: false, error: 'نطاق المصادقة (authDomain) غير صالح.' };
+  if (!authDomain) {
+    return { ok: false, error: 'الحقل الإلزامي «authDomain» مفقود.' };
   }
-  if (!appId || appId.length < 10 || appId.length > 160 || /\s/.test(appId)) {
-    return { ok: false, error: 'معرّف التطبيق (appId) غير صالح.' };
+  if (authDomain.length > 160 || /[^a-zA-Z0-9.-]/.test(authDomain) || !authDomain.includes('.')) {
+    return { ok: false, error: 'الحقل «authDomain» غير صالح (مثال: my-project.firebaseapp.com).' };
+  }
+  if (!appId) {
+    return { ok: false, error: 'الحقل الإلزامي «appId» مفقود.' };
+  }
+  if (appId.length < 10 || appId.length > 160 || /\s/.test(appId)) {
+    return { ok: false, error: 'الحقل «appId» غير مكتمل أو غير صالح.' };
+  }
+
+  // Optional fields — validate format when provided
+  const rawStorageBucket = obj.storageBucket;
+  const storageBucket =
+    rawStorageBucket !== undefined && rawStorageBucket !== null && String(rawStorageBucket).trim() !== ''
+      ? String(rawStorageBucket).trim()
+      : undefined;
+  if (storageBucket && (storageBucket.length > 160 || /\s/.test(storageBucket))) {
+    return { ok: false, error: 'الحقل الاختياري «storageBucket» يحتوي على صيغة غير صالحة.' };
+  }
+
+  const rawDbId = obj.firestoreDatabaseId;
+  const firestoreDatabaseId =
+    rawDbId !== undefined && rawDbId !== null && String(rawDbId).trim() !== ''
+      ? String(rawDbId).trim()
+      : undefined;
+  if (
+    firestoreDatabaseId &&
+    firestoreDatabaseId !== '(default)' &&
+    !/^[a-zA-Z0-9_-]{1,64}$/.test(firestoreDatabaseId)
+  ) {
+    return { ok: false, error: 'الحقل الاختياري «firestoreDatabaseId» غير صالح.' };
+  }
+
+  const rawBuildingName = obj.buildingName;
+  const buildingName =
+    rawBuildingName !== undefined && rawBuildingName !== null && String(rawBuildingName).trim() !== ''
+      ? String(rawBuildingName).trim().slice(0, 120)
+      : undefined;
+
+  const rawRegion = obj.region;
+  const region =
+    rawRegion !== undefined && rawRegion !== null && String(rawRegion).trim() !== ''
+      ? String(rawRegion).trim()
+      : undefined;
+  if (region && !/^[a-z0-9-]{2,40}$/.test(region)) {
+    return { ok: false, error: 'الحقل الاختياري «region» غير صالح (مثال: europe-west3).' };
+  }
+
+  const rawMode = obj.mode;
+  let mode: 'spark-live' | 'sovereign-blaze' = 'spark-live';
+  if (rawMode !== undefined && rawMode !== null && String(rawMode).trim() !== '') {
+    const m = String(rawMode).trim();
+    if (m === 'sovereign-blaze' || m === 'blaze') {
+      mode = 'sovereign-blaze';
+    } else if (m === 'spark-live' || m === 'spark') {
+      mode = 'spark-live';
+    } else {
+      return {
+        ok: false,
+        error: 'الحقل الاختياري «mode» غير صالح (القيم المقبولة: spark-live أو sovereign-blaze).',
+      };
+    }
   }
 
   return {
@@ -170,81 +258,152 @@ export function buildSovereignSetupUrl(payload: SovereignDeliveryPayload): strin
 /**
  * Decodes a Delivery Code (`MKC-...`), a full setup URL (`?cfg=MKC-...`),
  * or a raw Firebase Web Config JSON / JS object snippet copied from Firebase Console.
+ * Always returns an explicit Arabic error naming the broken/missing field on failure.
  */
 export function decodeSovereignInput(
   rawInput: string
 ): { ok: true; payload: SovereignDeliveryPayload } | { ok: false; error: string } {
   const trimmed = rawInput.trim();
   if (!trimmed) {
-    return { ok: false, error: 'يرجى لصق كود التسليم (MKC-...) أو رابط الإعداد أو كود إعدادات Firebase.' };
+    return {
+      ok: false,
+      error:
+        'حقل الإعدادات فارغ. يرجى لصق كود التسليم (MKC-...) أو رابط يحتوي على ?cfg= أو كائن firebaseConfig.',
+    };
   }
 
-  // 1. Check URL containing ?cfg=...
-  if (trimmed.includes('cfg=')) {
+  // 1. Check URL or query containing cfg=
+  if (/(^|[?&])cfg=/.test(trimmed)) {
     try {
-      const parsedUrl = new URL(trimmed.startsWith('http') ? trimmed : `https://example.local/?${trimmed.replace(/^\?/, '')}`);
+      const parsedUrl = new URL(
+        trimmed.startsWith('http')
+          ? trimmed
+          : `https://example.local/?${trimmed.replace(/^\?/, '')}`
+      );
       const cfgParam = parsedUrl.searchParams.get('cfg');
-      if (cfgParam) {
-        return decodeSovereignInput(cfgParam);
+      if (!cfgParam || !cfgParam.trim()) {
+        return {
+          ok: false,
+          error: 'معامل الرابط «cfg» فارغ أو غير مكتمل. تأكد من نسخ رابط الإعداد كاملاً.',
+        };
       }
+      return decodeSovereignInput(cfgParam);
     } catch {
       const match = /[?&]cfg=([^&\s]+)/.exec(trimmed);
-      if (match) {
-        return decodeSovereignInput(decodeURIComponent(match[1]));
+      if (match && match[1]) {
+        try {
+          return decodeSovereignInput(decodeURIComponent(match[1]));
+        } catch {
+          return {
+            ok: false,
+            error: 'تعذر فك ترميز معامل الرابط «cfg». تأكد من سلامة الرابط.',
+          };
+        }
       }
+      return {
+        ok: false,
+        error: 'معامل الرابط «cfg» غير مكتمل أو غير صالح.',
+      };
     }
   }
 
   // 2. Check Delivery Code (MKC-...)
   if (trimmed.toUpperCase().startsWith(DELIVERY_PREFIX)) {
+    const body = trimmed.slice(DELIVERY_PREFIX.length).trim();
+    if (!body) {
+      return {
+        ok: false,
+        error: 'كود التسليم «MKC-» ناقص ولا يحتوي على بيانات الإعدادات.',
+      };
+    }
     try {
-      const jsonStr = fromBase64Url(trimmed.slice(DELIVERY_PREFIX.length));
+      const jsonStr = fromBase64Url(body);
       const parsed = JSON.parse(jsonStr);
       return validateSovereignPayload(parsed);
     } catch {
       return {
         ok: false,
-        error: 'كود التسليم غير صالح أو تالف. تأكد من نسخ الكود كاملاً بدون مسافات زائدة.',
+        error:
+          'كود التسليم (MKC) تالف أو ناقص وتعذر فك تشفيره. تأكد من نسخ الكود كاملاً بدون قص أو مسافات زائدة.',
       };
     }
   }
 
-  // 3. Check raw JSON or Firebase Console JS object literal
-  try {
-    const startIdx = trimmed.indexOf('{');
-    const endIdx = trimmed.lastIndexOf('}');
-    if (startIdx >= 0 && endIdx > startIdx) {
+  // 3. Check raw JSON or Firebase Console JS object literal (`const firebaseConfig = { ... };`)
+  const startIdx = trimmed.indexOf('{');
+  const endIdx = trimmed.lastIndexOf('}');
+  if (startIdx >= 0 && endIdx > startIdx) {
+    try {
       let jsonCandidate = trimmed.slice(startIdx, endIdx + 1);
-      // Support Firebase Console unquoted JS object keys like: apiKey: "..."
+      // Remove JS comments if pasted from Firebase Console
+      jsonCandidate = jsonCandidate
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/[^\n]*/g, '');
+      // Quote unquoted keys safely (only keys preceded by { or ,)
       jsonCandidate = jsonCandidate
         .replace(/([{,]\s*)([a-zA-Z0-9_]+)\s*:/g, '$1"$2":')
         .replace(/'/g, '"')
         .replace(/,\s*}/g, '}');
       const parsed = JSON.parse(jsonCandidate);
       return validateSovereignPayload(parsed);
+    } catch {
+      return {
+        ok: false,
+        error:
+          'تعذر تحليل كائن «firebaseConfig» الملصوق (تأكد من وجود الأقواس وعلامات التنصيص والحقول: projectId و apiKey و authDomain و appId).',
+      };
     }
-  } catch {
-    // Fall through to error
   }
 
   return {
     ok: false,
     error:
-      'تعذر قراءة بيانات المشروع. الصق كود التسليم (يبدأ بـ MKC-) أو رابط الإعداد أو كائن firebaseConfig من لوحة Firebase.',
+      'صيغة الإدخال غير معروفة. الصيغ المقبولة فقط: كود تسليم (MKC-...) أو رابط (?cfg=...) أو كائن firebaseConfig يحتوي على projectId و apiKey و authDomain و appId.',
   };
 }
 
-export function readInitialSovereignConfigParam(): SovereignDeliveryPayload | null {
-  if (typeof window === 'undefined') return null;
+/**
+ * Inspects the initial URL `?cfg=` parameter WITHOUT silently swallowing malformed values.
+ * If `?cfg=` is present and fails parsing or field validation, returns `{ present: true, ok: false, error, raw }`
+ * so the app immediately shows the field-specific error and NEVER drops into the normal login screen.
+ */
+export function readInitialSovereignConfigResult(): InitialSovereignConfigResult {
+  if (typeof window === 'undefined') return { present: false };
   try {
     const url = new URL(window.location.href);
-    const cfg = url.searchParams.get('cfg');
-    if (!cfg) return null;
+    if (!url.searchParams.has('cfg')) return { present: false };
+    const cfg = url.searchParams.get('cfg') ?? '';
+    if (!cfg.trim()) {
+      return {
+        present: true,
+        ok: false,
+        raw: '',
+        error: 'رابط الإعداد يحتوي على معامل «cfg» فارغ. يرجى نسخ رابط الإعداد الصحيح أو لصق كود MKC مكتمل.',
+      };
+    }
     const decoded = decodeSovereignInput(cfg);
-    return decoded.ok ? decoded.payload : null;
+    if (!decoded.ok) {
+      return {
+        present: true,
+        ok: false,
+        raw: cfg,
+        error: `رابط الإعداد (?cfg=) غير صالح: ${decoded.error}`,
+      };
+    }
+    return { present: true, ok: true, payload: decoded.payload, raw: cfg };
   } catch {
-    return null;
+    return {
+      present: true,
+      ok: false,
+      raw: '',
+      error: 'تعذر قراءة معامل الإعداد (?cfg=) من الرابط.',
+    };
   }
+}
+
+export function readInitialSovereignConfigParam(): SovereignDeliveryPayload | null {
+  const res = readInitialSovereignConfigResult();
+  return res.present && res.ok ? res.payload : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -312,13 +471,14 @@ export async function ensureSovereignProjectSignedIn(
         ok: true,
         uid: handle.auth.currentUser.uid,
         email: handle.auth.currentUser.email ?? '',
-        displayName: handle.auth.currentUser.displayName ?? handle.auth.currentUser.email ?? 'عضو',
+        displayName:
+          handle.auth.currentUser.displayName ?? handle.auth.currentUser.email ?? 'عضو',
         db: handle.db,
       };
     }
     const provider = new GoogleAuthProvider();
     provider.setCustomParameters({ prompt: 'select_account' });
-    const cred = await signInWithPopup(handle.auth, provider);
+    const cred = await signInWithPopup(handle.auth, provider, browserPopupRedirectResolver);
     return {
       ok: true,
       uid: cred.user.uid,
@@ -355,15 +515,49 @@ export async function disposeAllSovereignApps(): Promise<void> {
 }
 
 /**
- * Tests live connectivity to a client's sovereign Firebase project with clear
- * Arabic diagnostics covering all edge cases (deleted project, invalid key,
- * rules/auth not yet deployed, network error).
+ * 5-Step Pre-Login Verification executed AT INPUT TIME (before any Google sign-in):
+ *   1. Fields validation (projectId, apiKey, authDomain, appId + optional fields)
+ *   2. Firestore database reachability
+ *   3. Firebase Auth & Google Sign-In availability
+ *   4. Current hostname present in Authorized Domains
+ *   5. Security Rules (firestore.rules) deployed and enforcing default-deny
  */
-export async function testSovereignProjectConnection(
-  payload: SovereignDeliveryPayload
-): Promise<SovereignConnectionCheck> {
+export async function runSovereignPreFlightChecks(
+  rawInput: string
+): Promise<SovereignPreflightReport> {
+  const steps: SovereignPreflightStep[] = [
+    { id: 'fields', label: '1. التحقق من الحقول المطلوبة والاختيارية', status: 'pending', detail: '' },
+    { id: 'firestore', label: '2. الاتصال بقاعدة بيانات Firestore', status: 'pending', detail: '' },
+    { id: 'google_auth', label: '3. تفعيل Firebase Authentication ومزوّد Google', status: 'pending', detail: '' },
+    { id: 'authorized_domain', label: '4. وجود النطاق الحالي في Authorized Domains', status: 'pending', detail: '' },
+    { id: 'security_rules', label: '5. نشر قواعد الأمان (firestore.rules)', status: 'pending', detail: '' },
+  ];
+
+  // Step 1: Fields
+  const decoded = decodeSovereignInput(rawInput);
+  if (!decoded.ok) {
+    steps[0] = { ...steps[0], status: 'fail', detail: decoded.error };
+    steps[1] = { ...steps[1], status: 'pending', detail: 'بانتظار تصحيح الحقول أولاً.' };
+    steps[2] = { ...steps[2], status: 'pending', detail: 'بانتظار تصحيح الحقول أولاً.' };
+    steps[3] = { ...steps[3], status: 'pending', detail: 'بانتظار تصحيح الحقول أولاً.' };
+    steps[4] = { ...steps[4], status: 'pending', detail: 'بانتظار تصحيح الحقول أولاً.' };
+    return { ok: false, error: decoded.error, steps };
+  }
+
+  const payload = decoded.payload;
+  steps[0] = {
+    ...steps[0],
+    status: 'pass',
+    detail: `الحقول الإلزامية مكتملة وسليمة للمشروع (${payload.projectId}).`,
+  };
+
+  // Step 2 + Step 5: Probe Firestore & Security Rules
   const tempName = `mk-sovereign-probe-${Date.now()}`;
   let tempApp: FirebaseApp | null = null;
+  let firestoreOk = false;
+  let rulesStatus: PreflightStepStatus = 'pending';
+  let rulesDetail = '';
+
   try {
     tempApp = initializeApp(
       {
@@ -383,50 +577,57 @@ export async function testSovereignProjectConnection(
       setTimeout(() => reject(new Error('deadline-exceeded')), 10000);
     });
 
-    await Promise.race([
-      getDoc(doc(db, 'system', 'healthcheck')),
-      timeoutPromise,
-    ]);
+    await Promise.race([getDoc(doc(db, 'system', 'healthcheck')), timeoutPromise]);
 
-    return {
-      ok: true,
-      status: 'connected',
-      message: `تم الاتصال بنجاح بمشروع العميل (${payload.projectId}) وقاعدة Firestore متاحة وجاهزة.`,
+    // Unauthenticated read succeeded => Firestore exists, BUT rules are open (Test Mode)!
+    firestoreOk = true;
+    steps[1] = {
+      ...steps[1],
+      status: 'pass',
+      detail: `تم الاتصال بنجاح بقاعدة Firestore في المشروع (${payload.projectId}).`,
     };
+    rulesStatus = 'fail';
+    rulesDetail =
+      'قاعدة البيانات مفتوحة حالياً للقراءة بدون تسجيل دخول (وضع الاختبار). يجب نسخ ونشر قواعد firestore.rules أعلاه أولاً قبل البدء.';
   } catch (err) {
     const code = extractFirebaseErrorCode(err);
     if (code === 'permission-denied' || code === 'firestore/permission-denied') {
-      // Permission denied means Firestore IS alive & protected by security rules!
-      return {
-        ok: true,
-        status: 'rules_or_auth_needed',
-        message: `المشروع (${payload.projectId}) متصل ويعمل بنجاح ومؤمّن بقواعد Firestore.`,
-        hint: 'تأكد فقط من تفعيل Google Sign-In وإضافة نطاق التطبيق في Authorized Domains ونشر ملف firestore.rules على هذا المشروع.',
+      firestoreOk = true;
+      steps[1] = {
+        ...steps[1],
+        status: 'pass',
+        detail: `قاعدة Firestore في المشروع (${payload.projectId}) نشطة ومتصلة.`,
       };
-    }
-    if (code === 'not-found' || code === 'firestore/not-found') {
-      return {
-        ok: false,
-        status: 'project_not_found',
-        message: `لم يتم العثور على قاعدة بيانات Firestore في المشروع (${payload.projectId}) أو تم حذف المشروع.`,
-        hint: 'تأكد من إنشاء قاعدة Firestore داخل Firebase Console لهذا المشروع ومن صحة معرّف قاعدة البيانات.',
+      rulesStatus = 'pass';
+      rulesDetail = 'قواعد الأمان منشورة وتمنع الوصول غير المصرح به (Default-Deny نشط).';
+    } else if (code === 'not-found' || code === 'firestore/not-found') {
+      steps[1] = {
+        ...steps[1],
+        status: 'fail',
+        detail: `لم يتم العثور على قاعدة Firestore في المشروع (${payload.projectId}). أنشئ قاعدة Firestore داخل Firebase Console أولاً.`,
       };
-    }
-    if (code === 'auth/invalid-api-key' || code === 'invalid-argument') {
-      return {
-        ok: false,
-        status: 'invalid_config',
-        message: 'بيانات إعدادات المشروع غير صحيحة (تحقق من apiKey و projectId و appId).',
+      rulesStatus = 'fail';
+      rulesDetail = 'لا يمكن التحقق من قواعد الأمان قبل إنشاء قاعدة Firestore.';
+    } else if (code === 'auth/invalid-api-key' || code === 'invalid-argument') {
+      steps[1] = {
+        ...steps[1],
+        status: 'fail',
+        detail: 'مفتاح apiKey أو projectId غير صحيح.',
       };
+      rulesStatus = 'fail';
+      rulesDetail = 'صحّح بيانات المشروع أولاً.';
+    } else {
+      steps[1] = {
+        ...steps[1],
+        status: 'fail',
+        detail: translateFirebaseError(
+          err,
+          `تعذر الاتصال بقاعدة Firestore للمشروع (${payload.projectId}). تأكد من تفعيل Firestore واتصال الإنترنت.`
+        ),
+      };
+      rulesStatus = 'fail';
+      rulesDetail = 'تعذر التحقق من قواعد الأمان بسبب فشل الاتصال بـ Firestore.';
     }
-    return {
-      ok: false,
-      status: 'network_error',
-      message: translateFirebaseError(
-        err,
-        `تعذر الوصول إلى مشروع العميل (${payload.projectId}). تأكد من الاتصال بالإنترنت ومن تفعيل Firestore.`
-      ),
-    };
   } finally {
     if (tempApp) {
       try {
@@ -436,6 +637,198 @@ export async function testSovereignProjectConnection(
       }
     }
   }
+
+  // Step 3 + Step 4: Verify Firebase Auth, Google Sign-In & Authorized Domains via Identity Toolkit public API
+  const currentHost =
+    typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+  let authOk = false;
+  let domainOk = false;
+
+  try {
+    const cfgResp = await fetch(
+      `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(
+        payload.apiKey
+      )}`
+    );
+    const cfgJson = (await cfgResp.json().catch(() => ({}))) as {
+      projectId?: string;
+      authorizedDomains?: string[];
+      error?: { message?: string };
+    };
+
+    if (!cfgResp.ok || cfgJson.error) {
+      const errMsg = String(cfgJson.error?.message ?? '');
+      if (errMsg.includes('API_KEY_INVALID') || errMsg.includes('INVALID_API_KEY')) {
+        steps[2] = {
+          ...steps[2],
+          status: 'fail',
+          detail: 'مفتاح «apiKey» مرفوض من Firebase Authentication. تأكد من نسخه بشكل صحيح.',
+        };
+        steps[3] = {
+          ...steps[3],
+          status: 'fail',
+          detail: 'تعذر فحص Authorized Domains لأن مفتاح apiKey غير صالح.',
+        };
+      } else if (errMsg.includes('CONFIGURATION_NOT_FOUND')) {
+        steps[2] = {
+          ...steps[2],
+          status: 'fail',
+          detail:
+            'خدمة Firebase Authentication غير مفعّلة في هذا المشروع بعد. افتح Authentication ← Get Started ← فعّل مزوّد Google.',
+        };
+        steps[3] = {
+          ...steps[3],
+          status: 'fail',
+          detail: 'يجب تفعيل Authentication أولاً ثم إضافة النطاق الحالي إلى Authorized Domains.',
+        };
+      } else {
+        steps[2] = {
+          ...steps[2],
+          status: 'warn',
+          detail: `تعذر التأكد تلقائياً من تفعيل Google Sign-In (${errMsg || 'استجابة غير متوقعة'}). تأكد من تفعيل مزوّد Google في Authentication ← Sign-in method.`,
+        };
+        steps[3] = {
+          ...steps[3],
+          status: 'warn',
+          detail: currentHost
+            ? `تأكد يدوياً من وجود النطاق (${currentHost}) داخل Authentication ← Settings ← Authorized domains.`
+            : 'تأكد من إضافة نطاق التطبيق في Authorized domains.',
+        };
+        authOk = true;
+        domainOk = true;
+      }
+    } else {
+      // Auth service IS enabled; verify Authorized Domains list directly
+      const domains = Array.isArray(cfgJson.authorizedDomains)
+        ? cfgJson.authorizedDomains.map((d) => String(d).toLowerCase())
+        : [];
+      const isHostAllowed =
+        !currentHost ||
+        domains.includes(currentHost) ||
+        domains.some((d) => currentHost.endsWith(`.${d}`));
+
+      if (isHostAllowed) {
+        domainOk = true;
+        steps[3] = {
+          ...steps[3],
+          status: 'pass',
+          detail: currentHost
+            ? `النطاق الحالي (${currentHost}) مضاف ومصرّح به في Authorized Domains.`
+            : 'قائمة Authorized Domains جاهزة.',
+        };
+      } else {
+        domainOk = false;
+        steps[3] = {
+          ...steps[3],
+          status: 'fail',
+          detail: `النطاق الحالي (${currentHost}) غير موجود في Authorized Domains! أضفه من Firebase Console ← Authentication ← Settings ← Authorized domains.`,
+        };
+      }
+
+      // Probe Google Sign-In provider status using createAuthUri (best-effort; never requires login)
+      try {
+        const probeResp = await fetch(
+          `https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${encodeURIComponent(
+            payload.apiKey
+          )}`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              identifier: 'google-provider-check@gmail.com',
+              continueUri:
+                typeof window !== 'undefined' ? window.location.origin : 'https://localhost',
+            }),
+          }
+        );
+        const probeJson = (await probeResp.json().catch(() => ({}))) as {
+          error?: { message?: string };
+        };
+        const probeErr = String(probeJson.error?.message ?? '');
+        if (probeErr.includes('OPERATION_NOT_ALLOWED')) {
+          authOk = false;
+          steps[2] = {
+            ...steps[2],
+            status: 'fail',
+            detail:
+              'مزوّد تسجيل الدخول بحساب Google غير مفعّل في هذا المشروع. افتح Authentication ← Sign-in method ← Google ← Enable.',
+          };
+        } else {
+          authOk = true;
+          steps[2] = {
+            ...steps[2],
+            status: 'pass',
+            detail:
+              'خدمة Firebase Authentication مفعّلة على المشروع (تأكد أن مزوّد Google في وضع Enabled).',
+          };
+        }
+      } catch {
+        authOk = true;
+        steps[2] = {
+          ...steps[2],
+          status: 'pass',
+          detail:
+            'خدمة Firebase Authentication مفعّلة على المشروع (تأكد من تفعيل مزوّد Google في Sign-in method).',
+        };
+      }
+    }
+  } catch {
+    authOk = true;
+    domainOk = true;
+    steps[2] = {
+      ...steps[2],
+      status: 'warn',
+      detail: 'تعذر فحص مزوّد Google عن بُعد بسبب قيود الشبكة. تأكد من تفعيله في Firebase Console.',
+    };
+    steps[3] = {
+      ...steps[3],
+      status: 'warn',
+      detail: currentHost
+        ? `تأكد من إضافة النطاق (${currentHost}) في Authorized domains داخل Firebase Console.`
+        : 'تأكد من إعداد Authorized domains.',
+    };
+  }
+
+  steps[4] = {
+    ...steps[4],
+    status: rulesStatus,
+    detail: rulesDetail,
+  };
+
+  const allPassed = firestoreOk && authOk && domainOk && rulesStatus === 'pass';
+  const firstFail = steps.find((s) => s.status === 'fail');
+
+  return {
+    ok: allPassed,
+    payload,
+    error: firstFail ? firstFail.detail : undefined,
+    steps,
+  };
+}
+
+export async function testSovereignProjectConnection(
+  payload: SovereignDeliveryPayload
+): Promise<SovereignConnectionCheck> {
+  const report = await runSovereignPreFlightChecks(encodeSovereignDeliveryCode(payload));
+  if (report.ok) {
+    return {
+      ok: true,
+      status: 'connected',
+      message: `تم التحقق بنجاح من مشروع العميل (${payload.projectId}): الحقول و Firestore و Authentication و Authorized Domains وقواعد الأمان جاهزة بالكامل.`,
+    };
+  }
+  const failedStep = report.steps.find((s) => s.status === 'fail');
+  return {
+    ok: false,
+    status:
+      failedStep?.id === 'fields'
+        ? 'invalid_config'
+        : failedStep?.id === 'firestore'
+          ? 'project_not_found'
+          : 'rules_or_auth_needed',
+    message: report.error ?? `توجد خطوات إعداد غير مكتملة في المشروع (${payload.projectId}).`,
+    hint: 'راجع الخطوات المعلّمة بالأحمر أعلاه وأكملها قبل ربط العمارة.',
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -488,7 +881,6 @@ export async function listUserSovereignProjects(uid: string): Promise<SovereignP
       })
       .filter((x): x is SovereignProjectRecord => x !== null);
 
-    // Merge remote + local by projectId (remote wins)
     const map = new Map<string, SovereignProjectRecord>();
     for (const item of local) map.set(item.projectId, item);
     for (const item of remote) map.set(item.projectId, item);
@@ -533,14 +925,13 @@ export async function saveUserSovereignProject(
         {
           projectId: record.projectId,
           buildingName: record.buildingName,
-          mode: record.mode ?? 'spark',
+          mode: record.mode ?? 'spark-live',
           publicConfig: record.publicConfig,
           updatedAt: serverTimestamp(),
         },
         { merge: true }
       );
     } catch (err) {
-      // If rules haven't been deployed yet on older hub, keep local copy working smoothly
       const code = extractFirebaseErrorCode(err);
       if (code !== 'permission-denied') {
         handleFirestoreError(err, OperationType.WRITE, path, currentUser);

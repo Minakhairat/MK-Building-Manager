@@ -18,6 +18,15 @@ import {
   buildWhatsAppShareUrl,
   copyShareText,
 } from '../utils/whatsappShare';
+import { FirestoreRulesPanel } from '../components/FirestoreRulesPanel';
+
+const UNIFIED_ASSOCIATION_ROLES: DemoRole[] = [
+  'مالك وحدة',
+  'مستأجر',
+  'عضو مجلس إدارة',
+  'أمين الصندوق',
+  'رئيس اتحاد الملاك',
+];
 import type {
   AllocationMethod,
   BankOverdraftPolicy,
@@ -1584,7 +1593,7 @@ export const InvitationsQrScreen: React.FC<{
   const [inviteeName, setInviteeName] = useState('');
   const [phone, setPhone] = useState('');
   const [unitCode, setUnitCode] = useState(building.units[0]?.code ?? '');
-  const [role, setRole] = useState<Invitation['role']>('مالك');
+  const [role, setRole] = useState<DemoRole>('مالك وحدة');
   const [deletingInv, setDeletingInv] = useState<Invitation | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [invError, setInvError] = useState<string | null>(null);
@@ -1710,12 +1719,14 @@ export const InvitationsQrScreen: React.FC<{
                 <span className="text-slate-600">الدور</span>
                 <select
                   value={role}
-                  onChange={(e) => setRole(e.target.value as Invitation['role'])}
+                  onChange={(e) => setRole(e.target.value as DemoRole)}
                   className="w-full px-3 py-2.5 border border-slate-200 rounded-lg text-sm bg-white"
                 >
-                  <option value="مالك">مالك</option>
-                  <option value="مستأجر">مستأجر</option>
-                  <option value="عضو مجلس">عضو مجلس</option>
+                  {UNIFIED_ASSOCIATION_ROLES.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
                 </select>
               </label>
             </div>
@@ -2590,48 +2601,95 @@ export const SettingsMembershipScreen: React.FC<{
           أعضاء وصلاحيات الاتحاد {isLiveMode ? '' : '(في الذاكرة)'}
         </div>
         <div className="divide-y divide-slate-100">
-          {building.memberships.map((mem) => (
-            <div
-              key={mem.id}
-              className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-            >
-              <div className="min-w-0">
-                <div className="text-sm font-semibold text-slate-900 truncate">
-                  {mem.name}
+          {building.memberships.map((mem) => {
+            const effectiveDate = mem.updatedAt || mem.joinedAt;
+            return (
+              <div
+                key={mem.id}
+                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              >
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-sm font-semibold text-slate-900 truncate">
+                      {mem.name}
+                    </span>
+                    <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200">
+                      {mem.role}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-600 font-mono-num break-all">
+                    {mem.email ? mem.email : 'البريد الإلكتروني غير مسجل'}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                    <span>الوحدات: <span className="font-mono-num">{mem.unitSummary}</span></span>
+                    {effectiveDate && (
+                      <span>
+                        تاريخ الصلاحية: <span className="font-mono-num">{effectiveDate}</span>
+                      </span>
+                    )}
+                    {mem.joinedAt && mem.updatedAt && mem.joinedAt !== mem.updatedAt && (
+                      <span>
+                        تاريخ الانضمام: <span className="font-mono-num">{mem.joinedAt}</span>
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div className="text-xs text-slate-500 mt-0.5 font-mono-num">
-                  الوحدات: {mem.unitSummary}
-                </div>
-              </div>
 
-              <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-                <select
-                  value={mem.role}
-                  onChange={(e) =>
-                    onChangeMemberRole(mem.id, e.target.value as DemoRole)
-                  }
-                  className="flex-1 sm:flex-none px-2.5 py-2 border border-slate-200 rounded-lg text-xs bg-white"
-                >
-                  <option value="رئيس اتحاد الملاك">رئيس اتحاد الملاك</option>
-                  <option value="أمين الصندوق">أمين الصندوق</option>
-                  <option value="عضو مجلس إدارة">عضو مجلس إدارة</option>
-                  <option value="مالك وحدة">مالك وحدة</option>
-                </select>
-                <button
-                  type="button"
-                  onClick={() => onToggleMemberStatus(mem.id)}
-                  className={`px-3 py-2 rounded-lg text-xs font-semibold border ${
-                    mem.status === 'نشط'
-                      ? 'border-emerald-200 text-emerald-700 bg-emerald-50'
-                      : 'border-slate-200 text-slate-500 bg-slate-50'
-                  }`}
-                >
-                  {mem.status}
-                </button>
+                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  <select
+                    value={mem.role}
+                    onChange={(e) =>
+                      onChangeMemberRole(mem.id, e.target.value as DemoRole)
+                    }
+                    className="flex-1 sm:flex-none px-2.5 py-2 border border-slate-200 rounded-lg text-xs bg-white"
+                  >
+                    {UNIFIED_ASSOCIATION_ROLES.map((r) => (
+                      <option key={r} value={r}>
+                        {r}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => onToggleMemberStatus(mem.id)}
+                    className={`px-3 py-2 rounded-lg text-xs font-semibold border ${
+                      mem.status === 'نشط'
+                        ? 'border-emerald-200 text-emerald-700 bg-emerald-50'
+                        : 'border-slate-200 text-slate-500 bg-slate-50'
+                    }`}
+                  >
+                    {mem.status}
+                  </button>
+                </div>
               </div>
+            );
+          })}
+          {building.memberships.length === 0 && (
+            <div className="p-6 text-center text-xs text-slate-500">
+              لا يوجد أعضاء مسجلون في هذه العمارة حالياً.
             </div>
-          ))}
+          )}
         </div>
+      </div>
+
+      {/* Sovereign Client Firebase Connector & Rules Panel (Read-only explanation in Demo) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3.5">
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-base font-bold text-slate-900">
+              ربط مشروع Firebase الخاص بالعميل وقواعد الأمان
+            </h2>
+            {!isLiveMode && (
+              <span className="text-[11px] font-semibold px-2.5 py-1 rounded-md bg-amber-50 text-amber-900 border border-amber-200">
+                وضع المعاينة — للعرض والقراءة فقط
+              </span>
+            )}
+          </div>
+          <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+            بيانات المبنى المالية ووحداته وحساباته تبقى محفوظة بالكامل داخل مشروع Firebase الخاص بالعميل وحده — ولا يُخزَّن في المنصة سوى رابط التوجيه العام. انشر قواعد الأمان التالية داخل مشروع العميل قبل لصق الإعدادات.
+          </p>
+        </div>
+        <FirestoreRulesPanel compact />
       </div>
     </div>
   );

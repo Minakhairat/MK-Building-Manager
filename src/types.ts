@@ -355,7 +355,7 @@ export interface Invitation {
   inviteeName: string;
   phone: string;
   unitCode: string;
-  role: 'مالك' | 'مستأجر' | 'عضو مجلس';
+  role: DemoRole | 'مالك' | 'عضو مجلس';
   expiresAt: string;
   status: 'نشطة' | 'مستخدمة';
   usedAt?: string;
@@ -366,9 +366,12 @@ export interface Invitation {
 export interface BuildingMembership {
   id: string;
   name: string;
+  email?: string;
   role: DemoRole;
   unitSummary: string;
   status: 'نشط' | 'موقوف';
+  joinedAt?: string;
+  updatedAt?: string;
 }
 
 export type CurrencyCode =

@@ -334,7 +334,7 @@ export const OwnerStatementScreen: React.FC<{
   onSelectOwner,
   onOpenUnitStatement,
 }) => {
-  const isOwnerScoped = activeRole === 'مالك وحدة' && Boolean(scopedOwnerId);
+  const isOwnerScoped = activeRole === 'مالك وحدة';
   const allOwners = building.people.filter((p) =>
     building.units.some((u) => u.ownerId === p.id)
   );

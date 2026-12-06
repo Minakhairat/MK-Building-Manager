@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Building2,
@@ -15,6 +16,7 @@ import {
   ShieldCheck,
   Terminal,
   Trash2,
+  XCircle,
 } from 'lucide-react';
 import type { BuildingData, CurrencyCode, DemoRole, ScreenId } from '../types';
 import {
@@ -23,6 +25,7 @@ import {
   getTodayIsoDate,
 } from '../utils/calculations';
 import { copyShareText } from '../utils/whatsappShare';
+import { FirestoreRulesPanel } from '../components/FirestoreRulesPanel';
 import type { HubUserProfile } from '../services/hubAuthService';
 import {
   getHubPlatformIdToken,
@@ -50,10 +53,10 @@ import {
   encodeSovereignDeliveryCode,
   listUserSovereignProjects,
   removeUserSovereignProject,
+  runSovereignPreFlightChecks,
   saveUserSovereignProject,
-  testSovereignProjectConnection,
-  type SovereignConnectionCheck,
   type SovereignDeliveryPayload,
+  type SovereignPreflightReport,
   type SovereignProjectRecord,
 } from '../services/sovereignConfigService';
 
@@ -70,6 +73,8 @@ export const BuildingOnboardingWizardScreen: React.FC<{
   liveHubUser?: HubUserProfile | null;
   existingBuildingNames?: string[];
   initialSovereignPayload?: SovereignDeliveryPayload | null;
+  initialSovereignError?: string | null;
+  initialSovereignRaw?: string;
   onCreateBuildingLocal: (payload: {
     name: string;
     city: string;
@@ -85,6 +90,8 @@ export const BuildingOnboardingWizardScreen: React.FC<{
   liveHubUser,
   existingBuildingNames = [],
   initialSovereignPayload = null,
+  initialSovereignError = null,
+  initialSovereignRaw = '',
   onCreateBuildingLocal,
   onLiveBuildingConfirmed,
   onNavigate,
@@ -98,17 +105,22 @@ export const BuildingOnboardingWizardScreen: React.FC<{
   const [currency, setCurrency] = useState<CurrencyCode>('EGP');
   const [mode, setMode] = useState<
     'spark-live' | 'client-sovereign' | 'sovereign-blaze' | 'spark-sandbox'
-  >(initialSovereignPayload ? 'client-sovereign' : 'spark-live');
+  >(initialSovereignPayload || initialSovereignError ? 'client-sovereign' : 'spark-live');
   const [fieldErrors, setFieldErrors] = useState<{ name?: string; city?: string; step2?: string }>({});
 
-  // Section 1: Per-client sovereign Firebase connector state (Delivery Code / Link / JSON)
+  // Per-client sovereign Firebase connector state (Delivery Code / ?cfg= Link / firebaseConfig)
   const [sovereignInput, setSovereignInput] = useState(
-    initialSovereignPayload ? encodeSovereignDeliveryCode(initialSovereignPayload) : ''
+    initialSovereignPayload
+      ? encodeSovereignDeliveryCode(initialSovereignPayload)
+      : initialSovereignRaw
   );
   const [parsedSovereign, setParsedSovereign] = useState<SovereignDeliveryPayload | null>(
     initialSovereignPayload
   );
-  const [sovereignCheck, setSovereignCheck] = useState<SovereignConnectionCheck | null>(null);
+  const [preflightReport, setPreflightReport] = useState<SovereignPreflightReport | null>(null);
+  const [sovereignInputError, setSovereignInputError] = useState<string | null>(
+    initialSovereignError
+  );
   const [sovereignChecking, setSovereignChecking] = useState(false);
   const [savedSovereignProjects, setSavedSovereignProjects] = useState<SovereignProjectRecord[]>([]);
   const [copiedDelivery, setCopiedDelivery] = useState<string | null>(null);
@@ -122,15 +134,22 @@ export const BuildingOnboardingWizardScreen: React.FC<{
   }, [liveHubUser?.uid]);
 
   useEffect(() => {
+    if (initialSovereignError) {
+      setMode('client-sovereign');
+      setSovereignInputError(initialSovereignError);
+      if (initialSovereignRaw) setSovereignInput(initialSovereignRaw);
+      return;
+    }
     if (initialSovereignPayload) {
       setMode('client-sovereign');
       setParsedSovereign(initialSovereignPayload);
       setSovereignInput(encodeSovereignDeliveryCode(initialSovereignPayload));
+      setSovereignInputError(null);
       if (initialSovereignPayload.buildingName && !name) {
         setName(initialSovereignPayload.buildingName);
       }
     }
-  }, [initialSovereignPayload]);
+  }, [initialSovereignPayload, initialSovereignError, initialSovereignRaw]);
 
   // 3 independent owner sovereignty acknowledgments
   const [ackOwnerDb, setAckOwnerDb] = useState(false);
@@ -191,25 +210,68 @@ export const BuildingOnboardingWizardScreen: React.FC<{
 
   const handleTestSovereignConfig = async () => {
     setWizardError(null);
-    setSovereignCheck(null);
+    setSovereignInputError(null);
+    setPreflightReport(null);
+
     const decoded = decodeSovereignInput(sovereignInput);
     if (!decoded.ok) {
       setParsedSovereign(null);
-      setWizardError(decoded.error);
+      setSovereignInputError(decoded.error);
+      setPreflightReport({
+        ok: false,
+        error: decoded.error,
+        steps: [
+          {
+            id: 'fields',
+            label: '1. التحقق من الحقول المطلوبة والاختيارية',
+            status: 'fail',
+            detail: decoded.error,
+          },
+          {
+            id: 'firestore',
+            label: '2. الاتصال بقاعدة بيانات Firestore',
+            status: 'pending',
+            detail: 'بانتظار تصحيح الحقول أولاً.',
+          },
+          {
+            id: 'google_auth',
+            label: '3. تفعيل Firebase Authentication ومزوّد Google',
+            status: 'pending',
+            detail: 'بانتظار تصحيح الحقول أولاً.',
+          },
+          {
+            id: 'authorized_domain',
+            label: '4. وجود النطاق الحالي في Authorized Domains',
+            status: 'pending',
+            detail: 'بانتظار تصحيح الحقول أولاً.',
+          },
+          {
+            id: 'security_rules',
+            label: '5. نشر قواعد الأمان (firestore.rules)',
+            status: 'pending',
+            detail: 'بانتظار تصحيح الحقول أولاً.',
+          },
+        ],
+      });
       return;
     }
+
     setParsedSovereign(decoded.payload);
     if (decoded.payload.buildingName && !name.trim()) {
       setName(decoded.payload.buildingName);
     }
+
     setSovereignChecking(true);
     try {
-      const check = await testSovereignProjectConnection(decoded.payload);
-      setSovereignCheck(check);
-      if (check.ok && liveHubUser?.uid) {
+      const report = await runSovereignPreFlightChecks(sovereignInput);
+      setPreflightReport(report);
+      if (!report.ok && report.error) {
+        setSovereignInputError(report.error);
+      }
+      if (report.ok && report.payload && liveHubUser?.uid) {
         const updated = await saveUserSovereignProject(liveHubUser.uid, {
-          ...decoded.payload,
-          buildingName: name.trim() || decoded.payload.buildingName || decoded.payload.projectId,
+          ...report.payload,
+          buildingName: name.trim() || report.payload.buildingName || report.payload.projectId,
         });
         setSavedSovereignProjects((prev) => [
           updated,
@@ -223,6 +285,23 @@ export const BuildingOnboardingWizardScreen: React.FC<{
 
   const handleInstantSparkCreate = async (sovereignOverride?: SovereignFirebaseConfig | null) => {
     setWizardError(null);
+    if (mode === 'client-sovereign') {
+      if (!sovereignOverride && !parsedSovereign) {
+        const decoded = decodeSovereignInput(sovereignInput);
+        if (!decoded.ok) {
+          setSovereignInputError(decoded.error);
+          setWizardError(decoded.error);
+          return;
+        }
+        setParsedSovereign(decoded.payload);
+      }
+      if (!liveHubUser) {
+        setWizardError(
+          'أنت في وضع المعاينة (للقراءة فقط). لحفظ وربط مشروع Firebase الخاص بالعميل فعليًا، سجّل الدخول بحساب Google من شاشة التشغيل الحي.'
+        );
+        return;
+      }
+    }
     if (!validateStep1()) return;
     if (!liveHubUser) {
       onCreateBuildingLocal({
@@ -238,7 +317,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
       return;
     }
     if (mode === 'client-sovereign' && !sovereignOverride && !parsedSovereign) {
-      setWizardError('يرجى لصق كود التسليم (MKC-...) أو بيانات مشروع Firebase الخاص بالعميل وفحص الاتصال أولاً.');
+      setWizardError('يرجى لصق كود التسليم (MKC-...) أو رابط ?cfg= أو كائن firebaseConfig وفحص الاتصال أولاً.');
       return;
     }
     const effectiveSovereign: SovereignFirebaseConfig | null =
@@ -578,95 +657,173 @@ export const BuildingOnboardingWizardScreen: React.FC<{
           </div>
 
           {mode === 'client-sovereign' && (
-            <div className="border border-teal-200 bg-teal-50/40 rounded-xl p-4 space-y-3.5">
-              <div className="flex items-start gap-2.5">
-                <ShieldCheck className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" />
-                <div className="space-y-1 text-xs">
-                  <div className="font-display text-sm font-bold text-slate-900">
-                    ربط مشروع Firebase مستقل خاص بهذا العميل (عزل كامل للبيانات)
+            <div className="border border-teal-200 bg-teal-50/40 rounded-xl p-4 space-y-4">
+              <div className="flex items-start justify-between gap-2.5 flex-wrap">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <ShieldCheck className="w-5 h-5 text-teal-700 shrink-0 mt-0.5" />
+                  <div className="space-y-1 text-xs">
+                    <div className="font-display text-sm font-bold text-slate-900">
+                      لوحة ربط مشروع Firebase الخاص بالعميل (عزل كامل للبيانات)
+                    </div>
+                    <p className="text-slate-600 leading-relaxed">
+                      بيانات المبنى المالية ووحداته وحساباته تبقى محفوظة بالكامل داخل مشروع Firebase الخاص بالعميل وحده — ولا يُخزَّن في المنصة سوى رابط التوجيه العام.
+                    </p>
                   </div>
-                  <p className="text-slate-600 leading-relaxed">
-                    كل بيانات العمارة المالية ووحداتها تُحفظ داخل مشروع Firebase الخاص بالعميل فقط، ولا يُخزَّن في المنصة سوى رابط التوجيه العام. الصق كود التسليم (<span className="font-mono-num">MKC-...</span>) أو رابط الإعداد أو كائن <span className="font-mono-num">firebaseConfig</span> من لوحة Firebase:
-                  </p>
                 </div>
-              </div>
-
-              <textarea
-                dir="ltr"
-                rows={3}
-                value={sovereignInput}
-                onChange={(e) => {
-                  setSovereignInput(e.target.value);
-                  setSovereignCheck(null);
-                }}
-                placeholder='MKC-... أو https://.../?cfg=MKC-... أو {"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'
-                className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-lg font-mono-num text-xs"
-              />
-
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  disabled={sovereignChecking}
-                  onClick={() => void handleTestSovereignConfig()}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 disabled:opacity-50"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${sovereignChecking ? 'animate-spin' : ''}`} />
-                  <span>{sovereignChecking ? 'جارٍ فحص المشروع...' : 'فحص الاتصال وحفظ الإعدادات'}</span>
-                </button>
-                {parsedSovereign && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const code = encodeSovereignDeliveryCode({
-                          ...parsedSovereign,
-                          buildingName: name.trim() || parsedSovereign.buildingName,
-                        });
-                        const ok = await copyShareText(code);
-                        if (ok) {
-                          setCopiedDelivery('code');
-                          setTimeout(() => setCopiedDelivery(null), 2000);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50"
-                    >
-                      <Copy className="w-3.5 h-3.5" />
-                      <span>{copiedDelivery === 'code' ? 'تم نسخ كود التسليم' : 'نسخ كود التسليم (MKC)'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const url = buildSovereignSetupUrl({
-                          ...parsedSovereign,
-                          buildingName: name.trim() || parsedSovereign.buildingName,
-                        });
-                        const ok = await copyShareText(url);
-                        if (ok) {
-                          setCopiedDelivery('url');
-                          setTimeout(() => setCopiedDelivery(null), 2000);
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-teal-300 text-teal-800 text-xs font-semibold rounded-lg hover:bg-teal-50"
-                    >
-                      <Link2 className="w-3.5 h-3.5" />
-                      <span>{copiedDelivery === 'url' ? 'تم نسخ رابط التسليم' : 'نسخ رابط الإعداد للعميل'}</span>
-                    </button>
-                  </>
+                {!liveHubUser && (
+                  <span className="text-[11px] font-semibold px-2.5 py-1 rounded-md bg-amber-50 text-amber-900 border border-amber-200">
+                    وضع المعاينة — للعرض والقراءة فقط
+                  </span>
                 )}
               </div>
 
-              {sovereignCheck && (
-                <div
-                  className={`p-3 rounded-lg border text-xs space-y-1 ${
-                    sovereignCheck.ok
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-                      : 'bg-rose-50 border-rose-200 text-rose-900'
-                  }`}
-                >
-                  <div className="font-semibold">{sovereignCheck.message}</div>
-                  {sovereignCheck.hint && <div className="text-[11px] opacity-90">{sovereignCheck.hint}</div>}
+              {!liveHubUser && (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-950 leading-relaxed">
+                  أنت تستعرض لوحة الربط في وضع المعاينة للقراءة فقط. تبقى بيانات المبنى في التشغيل الفعلي داخل مشروع Firebase الخاص بالعميل وحده. يمكنك نسخ وتنزيل قواعد الأمان وفحص صيغة الإعدادات الآن، ولإتمام الربط والحفظ سجّل الدخول بحساب Google من شاشة التشغيل الحي.
                 </div>
               )}
+
+              {/* Step 1: Publish firestore.rules BEFORE pasting settings */}
+              <FirestoreRulesPanel />
+
+              {/* Step 2: Paste MKC / ?cfg= / firebaseConfig & Pre-login 5-step verification */}
+              <div className="bg-white border border-slate-200 rounded-xl p-3.5 sm:p-4 space-y-3">
+                <div className="space-y-1">
+                  <div className="text-xs sm:text-sm font-bold text-slate-900">
+                    الخطوة 2: لصق إعدادات مشروع العميل والتحقق قبل الدخول
+                  </div>
+                  <p className="text-[11px] text-slate-600 leading-relaxed">
+                    المقبول: كود تسليم (<span className="font-mono-num">MKC-...</span>) أو رابط إعداد (<span className="font-mono-num">?cfg=...</span>) أو كائن <span className="font-mono-num">firebaseConfig</span>. الحقول الإلزامية:{' '}
+                    <span className="font-mono-num font-semibold">projectId, apiKey, authDomain, appId</span>. الاختيارية:{' '}
+                    <span className="font-mono-num">storageBucket, firestoreDatabaseId, buildingName, region, mode</span>.
+                  </p>
+                </div>
+
+                {sovereignInputError && (
+                  <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-900 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                    <span className="leading-relaxed font-medium">{sovereignInputError}</span>
+                  </div>
+                )}
+
+                <textarea
+                  dir="ltr"
+                  rows={3}
+                  value={sovereignInput}
+                  onChange={(e) => {
+                    const nextVal = e.target.value;
+                    setSovereignInput(nextVal);
+                    setPreflightReport(null);
+                    if (!nextVal.trim()) {
+                      setParsedSovereign(null);
+                      setSovereignInputError(null);
+                      return;
+                    }
+                    const check = decodeSovereignInput(nextVal);
+                    if (check.ok) {
+                      setParsedSovereign(check.payload);
+                      setSovereignInputError(null);
+                    } else {
+                      setParsedSovereign(null);
+                      setSovereignInputError(check.error);
+                    }
+                  }}
+                  placeholder='MKC-... أو https://.../?cfg=MKC-... أو {"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'
+                  className={`w-full px-3 py-2.5 bg-white border rounded-lg font-mono-num text-xs ${
+                    sovereignInputError ? 'border-rose-400 bg-rose-50/30' : 'border-slate-200'
+                  }`}
+                />
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={sovereignChecking}
+                    onClick={() => void handleTestSovereignConfig()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${sovereignChecking ? 'animate-spin' : ''}`} />
+                    <span>
+                      {sovereignChecking
+                        ? 'جارٍ التحقق من المشروع (5 خطوات)...'
+                        : 'فحص الإعدادات والاتصال قبل الدخول'}
+                    </span>
+                  </button>
+                  {parsedSovereign && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const code = encodeSovereignDeliveryCode({
+                            ...parsedSovereign,
+                            buildingName: name.trim() || parsedSovereign.buildingName,
+                          });
+                          const ok = await copyShareText(code);
+                          if (ok) {
+                            setCopiedDelivery('code');
+                            setTimeout(() => setCopiedDelivery(null), 2000);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>{copiedDelivery === 'code' ? 'تم نسخ كود التسليم' : 'نسخ كود التسليم (MKC)'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const url = buildSovereignSetupUrl({
+                            ...parsedSovereign,
+                            buildingName: name.trim() || parsedSovereign.buildingName,
+                          });
+                          const ok = await copyShareText(url);
+                          if (ok) {
+                            setCopiedDelivery('url');
+                            setTimeout(() => setCopiedDelivery(null), 2000);
+                          }
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-teal-300 text-teal-800 text-xs font-semibold rounded-lg hover:bg-teal-50"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>{copiedDelivery === 'url' ? 'تم نسخ رابط التسليم' : 'نسخ رابط الإعداد للعميل'}</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {/* 5-step Pre-Login Verification Checklist */}
+                {preflightReport && (
+                  <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
+                    {preflightReport.steps.map((s) => (
+                      <div
+                        key={s.id}
+                        className={`px-3 py-2.5 flex items-start gap-2.5 text-xs ${
+                          s.status === 'pass'
+                            ? 'bg-emerald-50/60 text-emerald-950'
+                            : s.status === 'fail'
+                              ? 'bg-rose-50/70 text-rose-950'
+                              : s.status === 'warn'
+                                ? 'bg-amber-50/70 text-amber-950'
+                                : 'bg-slate-50 text-slate-500'
+                        }`}
+                      >
+                        {s.status === 'pass' ? (
+                          <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                        ) : s.status === 'fail' ? (
+                          <XCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                        ) : s.status === 'warn' ? (
+                          <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                        ) : (
+                          <span className="w-4 h-4 rounded-full border border-slate-300 inline-block shrink-0 mt-0.5" />
+                        )}
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="font-semibold">{s.label}</div>
+                          <div className="text-[11px] opacity-90 leading-relaxed">{s.detail}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
 
               {savedSovereignProjects.length > 0 && (
                 <div className="pt-2 border-t border-teal-200/70 space-y-2">
@@ -695,6 +852,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                               };
                               setParsedSovereign(payload);
                               setSovereignInput(encodeSovereignDeliveryCode(payload));
+                              setSovereignInputError(null);
                               if (!name.trim()) setName(proj.buildingName);
                             }}
                             className="px-2.5 py-1 bg-teal-50 border border-teal-200 text-teal-800 rounded-md font-semibold"
@@ -1013,6 +1171,7 @@ export const JoinBuildingScreen: React.FC<{
   initialBuildingId?: string;
   initialInviteCode?: string;
   initialSovereignPayload?: SovereignDeliveryPayload | null;
+  initialSovereignError?: string | null;
   liveConnecting?: boolean;
   liveError?: string | null;
   onJoinSuccess: (params: {
@@ -1031,6 +1190,7 @@ export const JoinBuildingScreen: React.FC<{
   initialBuildingId = '',
   initialInviteCode = '',
   initialSovereignPayload = null,
+  initialSovereignError = null,
   liveConnecting = false,
   liveError = null,
   onJoinSuccess,
@@ -1069,11 +1229,12 @@ export const JoinBuildingScreen: React.FC<{
     if (initialBuildingId) setBuildingIdInput(initialBuildingId);
   }, [initialBuildingId]);
 
+  // Always bind fullName to the real signed-in Google account name (never invite note text)
   useEffect(() => {
-    if (liveHubUser?.displayName && !fullName.trim()) {
+    if (liveHubUser?.displayName) {
       setFullName(liveHubUser.displayName);
     }
-  }, [liveHubUser?.displayName, fullName]);
+  }, [liveHubUser?.uid, liveHubUser?.displayName]);
 
   const isConsumedInSession = (codeUpper: string): boolean => {
     try {
@@ -1130,9 +1291,6 @@ export const JoinBuildingScreen: React.FC<{
         if (res.ok) {
           setLivePreview(res.preview);
           setPreviewError(null);
-          if (res.preview.inviteeName && !fullName.trim()) {
-            setFullName(res.preview.inviteeName);
-          }
         } else {
           setLivePreview(null);
           setPreviewError(res.error);
@@ -1199,12 +1357,14 @@ export const JoinBuildingScreen: React.FC<{
       setBusy(true);
       try {
         const targetId = normalizedBuildingId;
+        const resolvedMemberName =
+          liveHubUser.displayName?.trim() || cleanedName || liveHubUser.email || 'عضو';
         const sparkRes = await sparkRedeemInvite({
           buildingId: targetId,
           inviteCode: cleaned,
           user: {
             ...liveHubUser,
-            displayName: cleanedName || liveHubUser.displayName,
+            displayName: resolvedMemberName,
           },
           sovereignConfig: effectiveSovereignConfig,
         });
@@ -1292,12 +1452,16 @@ export const JoinBuildingScreen: React.FC<{
       return;
     }
 
-    const mappedRole: DemoRole =
-      found.invite.role === 'مستأجر'
-        ? 'مستأجر'
-        : found.invite.role === 'عضو مجلس'
-          ? 'عضو مجلس إدارة'
-          : 'مالك وحدة';
+    const roleNormalizeMap: Record<string, DemoRole> = {
+      'رئيس اتحاد الملاك': 'رئيس اتحاد الملاك',
+      'أمين الصندوق': 'أمين الصندوق',
+      'عضو مجلس إدارة': 'عضو مجلس إدارة',
+      'عضو مجلس': 'عضو مجلس إدارة',
+      'مالك وحدة': 'مالك وحدة',
+      مالك: 'مالك وحدة',
+      مستأجر: 'مستأجر',
+    };
+    const mappedRole: DemoRole = roleNormalizeMap[found.invite.role] ?? 'مالك وحدة';
 
     setSuccessMessage(`تم التحقق من الدعوة — جارٍ فتح ${found.buildingName}...`);
     await onJoinSuccess({
@@ -1310,8 +1474,9 @@ export const JoinBuildingScreen: React.FC<{
     });
   };
 
-  const displayedError = error ?? liveError;
+  const displayedError = initialSovereignError ?? error ?? liveError;
   const inviteBlocked =
+    Boolean(initialSovereignError) ||
     (livePreview && !livePreview.alreadyMember && livePreview.status !== 'active') ||
     (demoPreview && demoPreview.status !== 'active');
 
@@ -1378,6 +1543,16 @@ export const JoinBuildingScreen: React.FC<{
               <LogIn className="w-4 h-4" />
               <span>{signingIn ? 'جارٍ تسجيل الدخول...' : 'تسجيل الدخول بحساب جوجل للمتابعة'}</span>
             </button>
+          </div>
+        )}
+
+        {liveHubUser && isLiveBuildingTarget && (
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <span className="text-slate-500">حساب الانضمام المسجّل: </span>
+              <span className="font-bold text-slate-900">{liveHubUser.displayName}</span>
+            </div>
+            <span className="font-mono-num text-[11px] text-slate-600">{liveHubUser.email}</span>
           </div>
         )}
 

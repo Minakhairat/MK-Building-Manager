@@ -32,12 +32,6 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == uid;
     }
 
-    // Bootstrapped platform owner admin (verified email mandatory)
-    function isPlatformAdmin() {
-      return isVerifiedUser()
-        && request.auth.token.email == 'minakhairat1@gmail.com';
-    }
-
     // Pillar 2: Standalone Validation Blueprint for HubUserProfile
     function isValidHubUserProfile(data, uid) {
       return data.keys().hasAll(['uid', 'fullName', 'email', 'preferredLocale', 'createdAt', 'updatedAt'])
@@ -54,28 +48,24 @@ service cloud.firestore {
     // --- USER PROFILE & BUILDING LINKS (STRICT SELF-ONLY, ZERO FINANCIAL DATA) ---
     match /users/{uid} {
       allow list: if false;
-      allow get: if isValidId(uid) && (isOwner(uid) || isPlatformAdmin());
+      allow get: if isValidId(uid) && isOwner(uid);
       allow create: if isValidId(uid)
         && isOwner(uid)
         && isValidHubUserProfile(incoming(), uid)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(uid)
+        && isOwner(uid)
         && isValidHubUserProfile(incoming(), uid)
-        && (
-          isPlatformAdmin() || (
-            isOwner(uid)
-            && incoming().uid == existing().uid
-            && incoming().createdAt == existing().createdAt
-            && incoming().updatedAt == request.time
-            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'preferredLocale', 'updatedAt'])
-          )
-        );
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'email', 'preferredLocale', 'updatedAt']);
       allow delete: if false;
 
       match /buildingLinks/{buildingId} {
-        allow get: if isValidId(uid) && isValidId(buildingId) && (isOwner(uid) || isPlatformAdmin());
-        allow list: if isValidId(uid) && (isOwner(uid) || isPlatformAdmin());
+        allow get: if isValidId(uid) && isValidId(buildingId) && isOwner(uid);
+        allow list: if isValidId(uid) && isOwner(uid);
         // Written exclusively by Hub Cloud Functions after verified 4-factor pairing or invite redemption
         allow create, update, delete: if false;
       }
@@ -86,10 +76,7 @@ service cloud.firestore {
       allow list: if false;
       allow get: if isValidId(buildingId)
         && isVerifiedUser()
-        && (
-          isPlatformAdmin() ||
-          exists(/databases/$(database)/documents/users/$(request.auth.uid)/buildingLinks/$(buildingId))
-        );
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid)/buildingLinks/$(buildingId));
       allow create, update, delete: if false;
     }
 

@@ -411,15 +411,16 @@ export const INITIAL_BUILDINGS: BuildingData[] = [
       },
     ],
     invitations: [
-      { id: 'invt-1', code: 'MK-DEMO-2026-7412', inviteeName: 'م. طارق المنياوي', phone: '0100-442-8190', unitCode: 'A-101 / A-201 / B-101', role: 'مالك', expiresAt: '2026-12-20', status: 'نشطة' },
+      { id: 'invt-1', code: 'MK-DEMO-2026-7412', inviteeName: 'م. طارق المنياوي', phone: '0100-442-8190', unitCode: 'A-101 / A-201 / B-101', role: 'مالك وحدة', expiresAt: '2026-12-20', status: 'نشطة' },
       { id: 'invt-2', code: 'MK-DEMO-2026-3890', inviteeName: 'أ. شريف رأفت', phone: '0155-312-6640', unitCode: 'B-101', role: 'مستأجر', expiresAt: '2026-12-15', status: 'مستخدمة' },
     ],
     memberships: [
-      { id: 'mem-1', name: 'د. كريم عبد الرحمن', role: 'رئيس اتحاد الملاك', unitSummary: 'A-102', status: 'نشط' },
-      { id: 'mem-2', name: 'م. سلمى الجوهري', role: 'أمين الصندوق', unitSummary: 'A-301', status: 'نشط' },
-      { id: 'mem-3', name: 'أ. نادية الشريف', role: 'عضو مجلس إدارة', unitSummary: 'A-202، C-001', status: 'نشط' },
-      { id: 'mem-4', name: 'م. طارق المنياوي', role: 'مالك وحدة', unitSummary: 'A-101، A-201، B-101', status: 'نشط' },
-      { id: 'mem-5', name: 'أ. حسام الدين فؤاد', role: 'مالك وحدة', unitSummary: 'A-302، B-102', status: 'نشط' },
+      { id: 'mem-1', name: 'د. كريم عبد الرحمن', email: 'karim.abdelrahman@demo.local', role: 'رئيس اتحاد الملاك', unitSummary: 'A-102', status: 'نشط', joinedAt: '2025-01-10', updatedAt: '2025-01-10' },
+      { id: 'mem-2', name: 'م. سلمى الجوهري', email: 'salma.elgohary@demo.local', role: 'أمين الصندوق', unitSummary: 'A-301', status: 'نشط', joinedAt: '2025-02-04', updatedAt: '2025-06-15' },
+      { id: 'mem-3', name: 'أ. نادية الشريف', email: 'nadia.elsherif@demo.local', role: 'عضو مجلس إدارة', unitSummary: 'A-202، C-001', status: 'نشط', joinedAt: '2025-03-18', updatedAt: '2025-03-18' },
+      { id: 'mem-4', name: 'م. طارق المنياوي', email: 'tarek.elminiawy@demo.local', role: 'مالك وحدة', unitSummary: 'A-101، A-201، B-101', status: 'نشط', joinedAt: '2025-04-02', updatedAt: '2025-04-02' },
+      { id: 'mem-5', name: 'أ. حسام الدين فؤاد', email: 'hossam.fouad@demo.local', role: 'مالك وحدة', unitSummary: 'A-302، B-102', status: 'نشط', joinedAt: '2025-05-11', updatedAt: '2025-05-11' },
+      { id: 'mem-6', name: 'أ. شريف رأفت', email: 'sherif.raafat@demo.local', role: 'مستأجر', unitSummary: 'B-101', status: 'نشط', joinedAt: '2026-01-20', updatedAt: '2026-01-20' },
     ],
   },
 
@@ -525,12 +526,12 @@ export const INITIAL_BUILDINGS: BuildingData[] = [
       { id: 'mtgz-1', meetingTitle: 'اجتماع ملاك عمارة ٤ — ديسمبر', meetingDate: '2026-12-22', motionTitle: 'إضافة مظلة خشبية لمنطقة الجلوس بالحديقة', description: 'بتكلفة إجمالية 16,000 ج.م من صندوق الاحتياطي.', votesYes: 2, votesNo: 0, votesAbstain: 1, status: 'التصويت مفتوح' },
     ],
     invitations: [
-      { id: 'invtz-1', code: 'MK-YZ-2026-9011', inviteeName: 'أ. منى السعيد', phone: '0122-339-5518', unitCode: 'V-01 / R-01', role: 'مالك', expiresAt: '2026-12-25', status: 'نشطة' },
+      { id: 'invtz-1', code: 'MK-YZ-2026-9011', inviteeName: 'أ. منى السعيد', phone: '0122-339-5518', unitCode: 'V-01 / R-01', role: 'مالك وحدة', expiresAt: '2026-12-25', status: 'نشطة' },
     ],
     memberships: [
-      { id: 'memz-1', name: 'د. أشرف الهلالي', role: 'رئيس اتحاد الملاك', unitSummary: 'F-101', status: 'نشط' },
-      { id: 'memz-2', name: 'م. عمر الشاذلي', role: 'أمين الصندوق', unitSummary: 'F-201', status: 'نشط' },
-      { id: 'memz-3', name: 'أ. منى السعيد', role: 'مالك وحدة', unitSummary: 'V-01، R-01', status: 'نشط' },
+      { id: 'memz-1', name: 'د. أشرف الهلالي', email: 'ashraf.elhelaly@demo.local', role: 'رئيس اتحاد الملاك', unitSummary: 'F-101', status: 'نشط', joinedAt: '2025-01-15', updatedAt: '2025-01-15' },
+      { id: 'memz-2', name: 'م. عمر الشاذلي', email: 'omar.elshazly@demo.local', role: 'أمين الصندوق', unitSummary: 'F-201', status: 'نشط', joinedAt: '2025-02-20', updatedAt: '2025-02-20' },
+      { id: 'memz-3', name: 'أ. منى السعيد', email: 'mona.elsaid@demo.local', role: 'مالك وحدة', unitSummary: 'V-01، R-01', status: 'نشط', joinedAt: '2025-03-05', updatedAt: '2025-03-05' },
     ],
   },
 ];

@@ -1,30 +1,25 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   Building2,
   Check,
   Database,
   KeyRound,
   LogOut,
-  Mail,
   Plus,
+  RefreshCw,
   ShieldCheck,
-  UserPlus,
 } from 'lucide-react';
 import type { BuildingData, DemoRole } from '../types';
 import { computeBuildingSummary, formatEgp } from '../utils/calculations';
 import {
-  requestHubPasswordReset,
-  signInWithHubEmail,
   signInWithHubGoogle,
   signOutHub,
-  signUpWithHubEmail,
   translateFirebaseAuthError,
   type HubUserProfile,
 } from '../services/hubAuthService';
 import type { HubBuildingLink } from '../services/hubDirectoryService';
-
-const EMAIL_AUTH_ENABLED = import.meta.env.VITE_ENABLE_EMAIL_AUTH === 'true';
 
 const DEMO_ROLES: Array<{ role: DemoRole; desc: string }> = [
   { role: 'رئيس اتحاد الملاك', desc: 'صلاحيات الإدارة الكاملة، الاعتماد، التصويت، ودعوات الـ QR' },
@@ -38,6 +33,9 @@ interface AuthEntryScreenProps {
   hubConfigured: boolean;
   hubUser: HubUserProfile | null;
   hubBuildings: HubBuildingLink[];
+  hubBuildingsLoading: boolean;
+  hubBuildingsError: string | null;
+  onRetryHubBuildings: () => void;
   liveConnecting: boolean;
   liveError: string | null;
   revocationNotice: string | null;
@@ -59,6 +57,9 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
   hubConfigured,
   hubUser,
   hubBuildings,
+  hubBuildingsLoading,
+  hubBuildingsError,
+  onRetryHubBuildings,
   liveConnecting,
   liveError,
   revocationNotice,
@@ -77,25 +78,22 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
   const [entryTab, setEntryTab] = useState<'live' | 'demo'>(
     hubConfigured || hubUser ? 'live' : 'demo'
   );
-  const [authSubMode, setAuthSubMode] = useState<'signin' | 'signup' | 'reset'>('signin');
-  const [fullName, setFullName] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
-  const [authMessage, setAuthMessage] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
 
-  // Section 0.5: Whenever an active live session or Hub config hydrates on reload, keep Live tab active
   useEffect(() => {
     if (hubUser || hubConfigured) {
       setEntryTab('live');
     }
   }, [hubUser, hubConfigured]);
 
-  // Section 0.4: Clean sign-out with zero stale error banners
+  // Clear any stale auth error whenever sign-in or sign-out transitions occur
+  useEffect(() => {
+    setAuthError(null);
+  }, [hubUser?.uid]);
+
   const handleCleanSignOut = async () => {
     setAuthError(null);
-    setAuthMessage(null);
     try {
       if (onSignOutLive) {
         await onSignOutLive();
@@ -103,50 +101,12 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
         await signOutHub();
       }
     } catch {
-      // Never show an authentication failure banner on intentional sign-out
-    }
-  };
-
-  const handleEmailAuth = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAuthError(null);
-    setAuthMessage(null);
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail)) {
-      setAuthError('يرجى إدخال بريد إلكتروني صحيح.');
-      return;
-    }
-    if (authSubMode === 'signup' && fullName.trim().length < 2) {
-      setAuthError('يرجى إدخال الاسم الكامل (حرفين على الأقل).');
-      return;
-    }
-    if (authSubMode !== 'reset' && password.length < 8) {
-      setAuthError('كلمة المرور يجب أن تكون 8 أحرف على الأقل.');
-      return;
-    }
-    setBusy(true);
-    try {
-      if (authSubMode === 'signup') {
-        await signUpWithHubEmail({ fullName, email: trimmedEmail, password });
-        setAuthMessage(
-          'تم إنشاء حسابك بنجاح! أرسلنا رسالة تأكيد إلى بريدك الإلكتروني — يرجى تفعيله قبل فتح العمارات.'
-        );
-      } else if (authSubMode === 'reset') {
-        await requestHubPasswordReset(trimmedEmail);
-        setAuthMessage('تم إرسال رابط استعادة كلمة المرور إلى بريدك الإلكتروني.');
-      } else {
-        await signInWithHubEmail(trimmedEmail, password);
-      }
-    } catch (err) {
-      setAuthError(translateFirebaseAuthError(err));
-    } finally {
-      setBusy(false);
+      // Never display an auth failure banner on intentional sign-out
     }
   };
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);
-    setAuthMessage(null);
     setBusy(true);
     try {
       await signInWithHubGoogle();
@@ -236,12 +196,6 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                   </button>
                 </div>
 
-                {!hubUser.emailVerified && (
-                  <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950">
-                    بريدك الإلكتروني غير مفعّل بعد. يرجى فتح رسالة التفعيل في بريدك ثم تحديث الصفحة للدخول إلى بيانات العمارات.
-                  </div>
-                )}
-
                 {liveError && (
                   <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-900">
                     {liveError}
@@ -273,7 +227,30 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                     </div>
                   </div>
 
-                  {hubBuildings.length > 0 ? (
+                  {hubBuildingsLoading ? (
+                    <div className="p-6 border border-slate-200 bg-slate-50 rounded-xl flex items-center justify-center gap-2.5 text-xs text-slate-600">
+                      <RefreshCw className="w-4 h-4 animate-spin text-teal-700 shrink-0" />
+                      <span>جارٍ تحميل قائمة العمارات المرتبطة بحسابك...</span>
+                    </div>
+                  ) : hubBuildingsError ? (
+                    <div className="p-4 border border-rose-200 bg-rose-50 rounded-xl space-y-3">
+                      <div className="flex items-start gap-2.5 text-xs text-rose-900">
+                        <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+                        <div className="space-y-1">
+                          <div className="font-bold">تعذر قراءة قائمة العمارات المرتبطة بحسابك</div>
+                          <div className="leading-relaxed">{hubBuildingsError}</div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onRetryHubBuildings}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-white border border-rose-300 text-rose-900 text-xs font-semibold rounded-lg hover:bg-rose-100"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>إعادة المحاولة</span>
+                      </button>
+                    </div>
+                  ) : hubBuildings.length > 0 ? (
                     <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
                       {hubBuildings.map((link) => (
                         <div
@@ -325,39 +302,34 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                   <ShieldCheck className="w-6 h-6 text-teal-700 shrink-0 mt-0.5" />
                   <div className="space-y-1">
                     <h2 className="font-display text-base font-bold text-slate-900">
-                      نظام التشغيل الحي جاهز للتفعيل فور النشر على Firebase Hosting
+                      ربط مشروع Firebase مستقل لكل عمارة
                     </h2>
                     <p className="text-xs text-slate-600 leading-relaxed">
-                      في هذه المعاينة المحلية لم يتم ربط مشروع المنصة الرئيسي (Hub) بعد. بمجرد نشر المنصة على Firebase Hosting سيعمل تسجيل الدخول بالبريد الإلكتروني وحساب Google والربط التلقائي للعمارات تلقائيًا دون كتابة أي مفاتيح يدويًا.
+                      تبقى بيانات كل مبنى المالية ووحداته محفوظة بالكامل داخل مشروع Firebase الخاص بالعميل وحده. يمكنك استعراض لوحة الربط وقواعد الأمان (firestore.rules) وفحص إعدادات مشروعك الآن، أو تجربة البرنامج في وضع المعاينة.
                     </p>
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
                   <button
                     type="button"
-                    onClick={() => setEntryTab('demo')}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800"
+                    onClick={onOpenWizard}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800"
                   >
-                    <span>استكشف البرنامج الآن في وضع المعاينة</span>
-                    <ArrowLeft className="w-4 h-4" />
+                    <Database className="w-4 h-4" />
+                    <span>فتح لوحة الربط وقواعد الأمان</span>
                   </button>
                   <button
                     type="button"
-                    onClick={onOpenWizard}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 border border-slate-200 bg-white text-slate-800 text-xs font-semibold rounded-lg hover:bg-slate-100"
+                    onClick={() => setEntryTab('demo')}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 border border-slate-200 bg-white text-slate-800 text-xs font-semibold rounded-lg hover:bg-slate-100"
                   >
-                    <Plus className="w-4 h-4 text-teal-700" />
-                    <span>معاينة معالج إنشاء عمارة جديدة</span>
+                    <span>استكشف البرنامج في وضع المعاينة</span>
+                    <ArrowLeft className="w-4 h-4" />
                   </button>
                 </div>
               </div>
             ) : (
               <div className="space-y-4">
-                {authMessage && (
-                  <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs text-emerald-900">
-                    {authMessage}
-                  </div>
-                )}
                 {authError && (
                   <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-900">
                     {authError}
@@ -372,7 +344,7 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                         دخول فوري وآمن بحساب Google
                       </div>
                       <p className="text-xs text-slate-600 leading-relaxed">
-                        سجّل الدخول بضغطة واحدة للوصول إلى عماراتك أو ربط عمارة جديدة — وتظل قاعدة بيانات كل عمارة مستقلة بالكامل في حساب مالكها.
+                        سجّل الدخول بضغطة واحدة للوصول إلى عماراتك أو ربط عمارة جديدة — وتظل قاعدة بيانات كل عمارة مستقلة بالكامل في مشروع العميل الخاص.
                       </p>
                     </div>
                   </div>
@@ -384,109 +356,10 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                   >
                     <span>{busy ? 'جارٍ فتح نافذة Google...' : 'تسجيل الدخول بحساب Google'}</span>
                   </button>
-                  {!EMAIL_AUTH_ENABLED && (
-                    <p className="text-[11px] text-slate-500 leading-relaxed pt-1">
-                      الدخول في التشغيل الحي يتم بحساب جوجل فقط لحماية بيانات العمارة والملاك بدون كلمات مرور قابلة للاختراق. يمكن لأي مالك وحدة أو مستأجر الدخول بحساب جوجل الخاص به واستخدام رابط الدعوة للانضمام لعمارته مباشرة.
-                    </p>
-                  )}
+                  <p className="text-[11px] text-slate-500 leading-relaxed pt-1">
+                    الدخول في التشغيل الحي يتم بحساب Google فقط لحماية بيانات العمارة والملاك بدون كلمات مرور. يمكن لأي مالك وحدة أو مستأجر الدخول بحساب Google الخاص به واستخدام رابط الدعوة للانضمام لعمارته مباشرة.
+                  </p>
                 </div>
-
-                {EMAIL_AUTH_ENABLED && (
-                  <details className="border border-slate-200 rounded-xl bg-white p-4">
-                    <summary className="text-xs font-semibold text-slate-700 cursor-pointer select-none">
-                      أو الدخول بالبريد الإلكتروني وكلمة المرور
-                    </summary>
-                    <div className="pt-4 space-y-3.5">
-                      <form onSubmit={handleEmailAuth} noValidate className="space-y-3.5">
-                        {authSubMode === 'signup' && (
-                          <label className="block space-y-1">
-                            <span className="text-xs font-medium text-slate-700">الاسم الكامل</span>
-                            <input
-                              type="text"
-                              value={fullName}
-                              onChange={(e) => setFullName(e.target.value)}
-                              placeholder="مثال: م. أحمد محمود"
-                              className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm"
-                            />
-                          </label>
-                        )}
-
-                        <label className="block space-y-1">
-                          <span className="text-xs font-medium text-slate-700">البريد الإلكتروني</span>
-                          <div className="relative">
-                            <Mail className="w-4 h-4 text-slate-400 absolute right-3.5 top-1/2 -translate-y-1/2" />
-                            <input
-                              type="email"
-                              dir="ltr"
-                              value={email}
-                              onChange={(e) => setEmail(e.target.value)}
-                              placeholder="name@example.com"
-                              className="w-full pr-10 pl-3.5 py-2.5 border border-slate-200 rounded-lg text-sm"
-                            />
-                          </div>
-                        </label>
-
-                        {authSubMode !== 'reset' && (
-                          <label className="block space-y-1">
-                            <span className="text-xs font-medium text-slate-700">كلمة المرور</span>
-                            <input
-                              type="password"
-                              dir="ltr"
-                              value={password}
-                              onChange={(e) => setPassword(e.target.value)}
-                              placeholder="••••••••"
-                              className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg text-sm"
-                            />
-                          </label>
-                        )}
-
-                        <button
-                          type="submit"
-                          disabled={busy}
-                          className="w-full py-2.5 bg-slate-900 text-white text-sm font-semibold rounded-lg hover:bg-slate-800 disabled:opacity-50"
-                        >
-                          {busy
-                            ? 'جارٍ التنفيذ...'
-                            : authSubMode === 'signup'
-                              ? 'إنشاء حساب جديد'
-                              : authSubMode === 'reset'
-                                ? 'إرسال رابط استعادة كلمة المرور'
-                                : 'تسجيل الدخول بالبريد'}
-                        </button>
-                      </form>
-
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 pt-1">
-                        {authSubMode === 'signin' ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setAuthSubMode('signup')}
-                              className="inline-flex items-center gap-1 text-teal-700 font-semibold hover:underline"
-                            >
-                              <UserPlus className="w-3.5 h-3.5" />
-                              <span>ليس لديك حساب؟ أنشئ حسابًا جديدًا</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setAuthSubMode('reset')}
-                              className="hover:underline"
-                            >
-                              نسيت كلمة المرور؟
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => setAuthSubMode('signin')}
-                            className="text-teal-700 font-semibold hover:underline"
-                          >
-                            لديك حساب بالفعل؟ تسجيل الدخول
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </details>
-                )}
               </div>
             )}
           </div>
@@ -497,7 +370,7 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
           <div className="space-y-5">
             <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-950 leading-relaxed">
               <span className="font-bold">تنبيه وضع المعاينة:</span>{' '}
-              بيانات المعاينة لا تُحفظ وتُفقد عند إعادة التحميل. لحفظ بيانات عمارتك بشكل دائم ومجاني، اختر تبويب «التشغيل الحي» وسجّل الدخول بحساب Google.
+              بيانات المعاينة لا تُحفظ وتُفقد عند إعادة التحميل. في التشغيل الفعلي، تبقى بيانات المبنى محفوظة بالكامل داخل مشروع Firebase الخاص بالعميل وحده.
             </div>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
               <div className="space-y-3">
@@ -577,7 +450,7 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                   className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[42px] border border-slate-200 bg-white text-slate-800 text-xs font-semibold rounded-lg hover:bg-slate-50"
                 >
                   <Plus className="w-4 h-4 text-teal-700 shrink-0" />
-                  <span>إنشاء عمارة</span>
+                  <span>إنشاء عمارة / الربط</span>
                 </button>
                 <button
                   type="button"

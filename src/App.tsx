@@ -62,6 +62,7 @@ import { translateFirebaseError } from './services/hubFirestoreError';
 import {
   getHubBuildingDetails,
   listUserHubBuildings,
+  subscribeUserHubBuildings,
   type HubBuildingLink,
 } from './services/hubDirectoryService';
 import {
@@ -98,7 +99,7 @@ import {
 import {
   disposeAllSovereignApps,
   encodeSovereignDeliveryCode,
-  readInitialSovereignConfigParam,
+  readInitialSovereignConfigResult,
   type SovereignDeliveryPayload,
 } from './services/sovereignConfigService';
 
@@ -277,7 +278,18 @@ function hydrateInitialDemoBuildings(): BuildingData[] {
 
 export const App: React.FC = () => {
   const initialQr = React.useMemo(() => readInitialQrJoinParams(), []);
-  const initialSovereign = React.useMemo(() => readInitialSovereignConfigParam(), []);
+  const initialSovereignResult = React.useMemo(() => readInitialSovereignConfigResult(), []);
+  const initialSovereign =
+    initialSovereignResult.present && initialSovereignResult.ok
+      ? initialSovereignResult.payload
+      : null;
+  const initialSovereignError =
+    initialSovereignResult.present && !initialSovereignResult.ok
+      ? initialSovereignResult.error
+      : null;
+  const initialSovereignRaw = initialSovereignResult.present ? initialSovereignResult.raw : '';
+  const hasInitialCfgParam = initialSovereignResult.present;
+
   const [buildings, setBuildings] = useState<BuildingData[]>(() => hydrateInitialDemoBuildings());
   const [activeBuildingId, setActiveBuildingId] = useState<string>(() =>
     initialQr.buildingId && INITIAL_BUILDINGS.some((b) => b.id === initialQr.buildingId)
@@ -288,7 +300,7 @@ export const App: React.FC = () => {
   const [activeScreen, setActiveScreen] = useState<ScreenId>(() =>
     initialQr.isJoin
       ? 'join-building'
-      : initialSovereign
+      : hasInitialCfgParam
         ? 'onboarding-wizard'
         : 'login'
   );
@@ -302,6 +314,10 @@ export const App: React.FC = () => {
   const [pendingJoinBuildingId, setPendingJoinBuildingId] = useState<string>(initialQr.buildingId);
   const [pendingSovereignPayload, setPendingSovereignPayload] =
     useState<SovereignDeliveryPayload | null>(initialSovereign);
+  const [pendingSovereignError, setPendingSovereignError] = useState<string | null>(
+    initialSovereignError
+  );
+  const [pendingSovereignRaw, setPendingSovereignRaw] = useState<string>(initialSovereignRaw);
   const [joinedDemoScope, setJoinedDemoScope] = useState<{
     buildingId: string;
     ownerId?: string;
@@ -313,6 +329,8 @@ export const App: React.FC = () => {
   const [hubConfigured, setHubConfigured] = useState<boolean>(() => isHubConfiguredSync());
   const [hubUser, setHubUser] = useState<HubUserProfile | null>(null);
   const [hubBuildings, setHubBuildings] = useState<HubBuildingLink[]>([]);
+  const [hubBuildingsLoading, setHubBuildingsLoading] = useState<boolean>(false);
+  const [hubBuildingsError, setHubBuildingsError] = useState<string | null>(null);
   const [isLiveMode, setIsLiveMode] = useState<boolean>(false);
   const [liveModeKind, setLiveModeKind] = useState<'none' | 'spark-live' | 'sovereign-blaze'>('none');
   const [liveBuilding, setLiveBuilding] = useState<BuildingData | null>(null);
@@ -321,6 +339,7 @@ export const App: React.FC = () => {
   const [liveError, setLiveError] = useState<string | null>(null);
   const [revocationNotice, setRevocationNotice] = useState<string | null>(null);
   const sparkUnsubRef = React.useRef<(() => void) | null>(null);
+  const hubBuildingsUnsubRef = React.useRef<(() => void) | null>(null);
   const signingOutRef = React.useRef<boolean>(false);
   const autoRestoredRef = React.useRef<boolean>(false);
   const activeScreenRef = React.useRef<ScreenId>(activeScreen);
@@ -334,19 +353,25 @@ export const App: React.FC = () => {
       if (active) setHubConfigured(Boolean(cfg));
     });
     const unsubAuth = subscribeHubAuth((u) => {
+      hubBuildingsUnsubRef.current?.();
+      hubBuildingsUnsubRef.current = null;
       setHubUser(u);
       hubUserRef.current = u;
       if (u) {
         setLiveError(null);
-        void listUserHubBuildings(u.uid)
-          .then((links) => {
+        setHubBuildingsLoading(true);
+        setHubBuildingsError(null);
+        hubBuildingsUnsubRef.current = subscribeUserHubBuildings(u.uid, {
+          onData: (links) => {
             if (!active) return;
             setHubBuildings(links);
-            // Section 0.5: Auto-restore active Live workspace on page reload when not handling an invite or setup link
+            setHubBuildingsLoading(false);
+            setHubBuildingsError(null);
+            // Auto-restore active Live workspace on page reload when not handling an invite or setup link
             if (
               !autoRestoredRef.current &&
               !initialQr.isJoin &&
-              !initialSovereign &&
+              !hasInitialCfgParam &&
               activeScreenRef.current === 'login' &&
               links.length > 0
             ) {
@@ -364,13 +389,18 @@ export const App: React.FC = () => {
                 void handleOpenLiveBuilding(targetLink, u);
               }
             }
-          })
-          .catch(() => {
-            if (active) setHubBuildings([]);
-          });
+          },
+          onError: (msg) => {
+            if (!active || signingOutRef.current) return;
+            setHubBuildingsLoading(false);
+            setHubBuildingsError(msg);
+          },
+        });
       } else {
         autoRestoredRef.current = false;
         setHubBuildings([]);
+        setHubBuildingsLoading(false);
+        setHubBuildingsError(null);
         setIsLiveMode(false);
         setLiveModeKind('none');
         setLiveBuilding(null);
@@ -386,19 +416,28 @@ export const App: React.FC = () => {
     return () => {
       active = false;
       unsubAuth();
+      hubBuildingsUnsubRef.current?.();
+      hubBuildingsUnsubRef.current = null;
       sparkUnsubRef.current?.();
       sparkUnsubRef.current = null;
     };
-  }, [initialQr.isJoin, initialSovereign]);
+  }, [initialQr.isJoin, hasInitialCfgParam]);
 
   const refreshHubBuildings = async () => {
     const u = hubUserRef.current;
     if (!u) return;
+    setHubBuildingsLoading(true);
+    setHubBuildingsError(null);
     try {
       const links = await listUserHubBuildings(u.uid);
       setHubBuildings(links);
-    } catch {
-      // Ignore transient refresh failure
+      setHubBuildingsError(null);
+    } catch (err) {
+      setHubBuildingsError(
+        translateFirebaseError(err, 'تعذر تحميل قائمة العمارات المرتبطة بحسابك.')
+      );
+    } finally {
+      setHubBuildingsLoading(false);
     }
   };
 
@@ -430,6 +469,7 @@ export const App: React.FC = () => {
           activeHubUser.uid,
           {
             onBuildingUpdate: (bldgData, mappedRole, memberUnitSummary) => {
+              setLiveError(null);
               setLiveBuilding(bldgData);
               setActiveRole(mappedRole);
               if (memberUnitSummary !== undefined) {
@@ -551,10 +591,12 @@ export const App: React.FC = () => {
     }
   };
 
-  // Section 0.4: Clean sign-out with zero spurious error banners
+  // Clean sign-out with zero spurious error banners
   const handleSignOutLive = async () => {
     signingOutRef.current = true;
     try {
+      hubBuildingsUnsubRef.current?.();
+      hubBuildingsUnsubRef.current = null;
       sparkUnsubRef.current?.();
       sparkUnsubRef.current = null;
       try {
@@ -563,6 +605,8 @@ export const App: React.FC = () => {
         // Ignore
       }
       setLiveError(null);
+      setHubBuildingsError(null);
+      setHubBuildingsLoading(false);
       setRevocationNotice(null);
       setIsLiveMode(false);
       setLiveModeKind('none');
@@ -574,6 +618,7 @@ export const App: React.FC = () => {
       await disposeAllSovereignApps().catch(() => {});
       await signOutHub().catch(() => {});
       setLiveError(null);
+      setHubBuildingsError(null);
       setActiveScreen('login');
     } finally {
       signingOutRef.current = false;
@@ -2105,10 +2150,14 @@ export const App: React.FC = () => {
     if (isSovereignLive && liveBuilding) {
       const roleMap: Record<string, string> = {
         'رئيس اتحاد الملاك': 'association_president',
+        'أمين الصندوق': 'treasurer',
         'أمين الصندوق / المحاسب': 'treasurer',
+        'عضو مجلس إدارة': 'manager',
+        'عضو مجلس': 'manager',
         'مشرف / فني صيانة': 'maintenance_supervisor',
         'مالك شقة': 'owner',
         'مالك وحدة': 'owner',
+        مالك: 'owner',
         مستأجر: 'tenant',
         'ساكن / مستأجر': 'tenant',
       };
@@ -2285,7 +2334,7 @@ export const App: React.FC = () => {
     updateActiveBuilding((b) => ({
       ...b,
       memberships: b.memberships.map((mem) =>
-        mem.id === memberId ? { ...mem, role } : mem
+        mem.id === memberId ? { ...mem, role, updatedAt: getTodayIsoDate() } : mem
       ),
     }));
   };
@@ -2389,6 +2438,9 @@ export const App: React.FC = () => {
         hubConfigured={hubConfigured}
         hubUser={hubUser}
         hubBuildings={hubBuildings}
+        hubBuildingsLoading={hubBuildingsLoading}
+        hubBuildingsError={hubBuildingsError}
+        onRetryHubBuildings={() => void refreshHubBuildings()}
         liveConnecting={liveConnecting}
         liveError={liveError}
         revocationNotice={revocationNotice}
@@ -2426,7 +2478,59 @@ export const App: React.FC = () => {
     );
   }
 
-  // Section 0.1: Direct standalone Join page (NO Demo chrome / "برج النيل" sidebar when opening an invite URL)
+  // Standalone Onboarding/Connector screen when opening a ?cfg= setup link (including malformed ?cfg=) before login
+  if (activeScreen === 'onboarding-wizard' && !isLiveMode && hasInitialCfgParam && !hubUser) {
+    return (
+      <div className="min-h-screen bg-slate-50 p-4 sm:p-8 flex flex-col justify-center">
+        <Suspense
+          fallback={
+            <div className="p-8 text-center text-sm text-slate-500">
+              جارٍ تجهيز لوحة ربط المشروع...
+            </div>
+          }
+        >
+          <div className="max-w-3xl w-full mx-auto space-y-4">
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingSovereignPayload(null);
+                  setPendingSovereignError(null);
+                  setPendingSovereignRaw('');
+                  clearPendingJoinPersistence();
+                  setActiveScreen('login');
+                }}
+                className="px-3.5 py-2 border border-slate-200 bg-white rounded-lg text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                العودة لشاشة الدخول
+              </button>
+            </div>
+            <BuildingOnboardingWizardScreen
+              liveHubUser={hubUser}
+              existingBuildingNames={existingBuildingNames}
+              initialSovereignPayload={pendingSovereignPayload}
+              initialSovereignError={pendingSovereignError}
+              initialSovereignRaw={pendingSovereignRaw}
+              onCreateBuildingLocal={handleAddBuildingDemo}
+              onLiveBuildingConfirmed={(createdLink) => {
+                setPendingSovereignPayload(null);
+                setPendingSovereignError(null);
+                setPendingSovereignRaw('');
+                clearPendingJoinPersistence();
+                void refreshHubBuildings();
+                if (createdLink) {
+                  void handleOpenLiveBuilding(createdLink);
+                }
+              }}
+              onNavigate={setActiveScreen}
+            />
+          </div>
+        </Suspense>
+      </div>
+    );
+  }
+
+  // Direct standalone Join page (NO Demo chrome / "برج النيل" sidebar when opening an invite URL)
   if (activeScreen === 'join-building' && !isLiveMode) {
     return (
       <div className="min-h-screen bg-slate-50 p-4 sm:p-8 flex flex-col justify-center">
@@ -2443,6 +2547,7 @@ export const App: React.FC = () => {
             initialBuildingId={pendingJoinBuildingId}
             initialInviteCode={pendingJoinCode}
             initialSovereignPayload={pendingSovereignPayload}
+            initialSovereignError={pendingSovereignError}
             liveConnecting={liveConnecting}
             liveError={liveError}
             onJoinSuccess={handleJoinSuccess}
@@ -2450,6 +2555,8 @@ export const App: React.FC = () => {
               if (screen === 'login') {
                 setPendingJoinCode('');
                 setPendingJoinBuildingId('');
+                setPendingSovereignError(null);
+                setPendingSovereignRaw('');
                 clearPendingJoinPersistence();
               }
               setActiveScreen(screen);
@@ -2496,9 +2603,13 @@ export const App: React.FC = () => {
             liveHubUser={hubUser}
             existingBuildingNames={existingBuildingNames}
             initialSovereignPayload={pendingSovereignPayload}
+            initialSovereignError={pendingSovereignError}
+            initialSovereignRaw={pendingSovereignRaw}
             onCreateBuildingLocal={handleAddBuildingDemo}
             onLiveBuildingConfirmed={(createdLink) => {
               setPendingSovereignPayload(null);
+              setPendingSovereignError(null);
+              setPendingSovereignRaw('');
               clearPendingJoinPersistence();
               void refreshHubBuildings();
               if (createdLink) {
@@ -2516,6 +2627,7 @@ export const App: React.FC = () => {
             initialBuildingId={pendingJoinBuildingId}
             initialInviteCode={pendingJoinCode}
             initialSovereignPayload={pendingSovereignPayload}
+            initialSovereignError={pendingSovereignError}
             liveConnecting={liveConnecting}
             liveError={liveError}
             onJoinSuccess={handleJoinSuccess}
@@ -2523,6 +2635,8 @@ export const App: React.FC = () => {
               if (screen === 'login') {
                 setPendingJoinCode('');
                 setPendingJoinBuildingId('');
+                setPendingSovereignError(null);
+                setPendingSovereignRaw('');
                 clearPendingJoinPersistence();
               }
               setActiveScreen(screen);

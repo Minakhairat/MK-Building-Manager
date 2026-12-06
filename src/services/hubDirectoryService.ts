@@ -1,6 +1,15 @@
-import { collection, doc, getDoc, getDocs, limit, query } from 'firebase/firestore';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  onSnapshot,
+  query,
+  type Unsubscribe,
+} from 'firebase/firestore';
 import { callHubFunction, ensureHubReady } from './hubAuthService';
-import { OperationType, handleFirestoreError } from './hubFirestoreError';
+import { OperationType, handleFirestoreError, translateFirebaseError } from './hubFirestoreError';
 import type { PublicFirebaseWebConfig } from './tenantSessionManager';
 
 /**
@@ -46,7 +55,9 @@ export interface LivePairingSessionResponse {
 
 export async function listUserHubBuildings(uid: string): Promise<HubBuildingLink[]> {
   const sdk = await ensureHubReady();
-  if (!sdk) return [];
+  if (!sdk) {
+    throw new Error('تعذر تهيئة اتصال قاعدة البيانات لقراءة قائمة العمارات.');
+  }
   const path = `users/${uid}/buildingLinks`;
   try {
     const q = query(collection(sdk.db, 'users', uid, 'buildingLinks'), limit(50));
@@ -55,6 +66,59 @@ export async function listUserHubBuildings(uid: string): Promise<HubBuildingLink
   } catch (error) {
     handleFirestoreError(sdk.auth, error, OperationType.LIST, path);
   }
+}
+
+/**
+ * Real-time subscription to users/{uid}/buildingLinks so the building directory
+ * displays a proper loading state, re-renders automatically when data arrives or changes,
+ * and surfaces read errors instead of turning failures into an empty list.
+ */
+export function subscribeUserHubBuildings(
+  uid: string,
+  callbacks: {
+    onData: (links: HubBuildingLink[]) => void;
+    onError: (message: string) => void;
+  }
+): () => void {
+  let active = true;
+  let unsub: Unsubscribe | null = null;
+
+  void ensureHubReady()
+    .then((sdk) => {
+      if (!active) return;
+      if (!sdk) {
+        callbacks.onError('تعذر الاتصال بخدمة قاعدة البيانات لتحميل قائمة العمارات.');
+        return;
+      }
+      const q = query(collection(sdk.db, 'users', uid, 'buildingLinks'), limit(50));
+      unsub = onSnapshot(
+        q,
+        (snap) => {
+          if (!active) return;
+          callbacks.onData(snap.docs.map((d) => d.data() as HubBuildingLink));
+        },
+        (error) => {
+          if (!active) return;
+          callbacks.onError(
+            translateFirebaseError(
+              error,
+              'تعذر قراءة قائمة العمارات المرتبطة بحسابك. تحقق من الاتصال وصلاحيات قواعد الأمان.'
+            )
+          );
+        }
+      );
+    })
+    .catch((error) => {
+      if (!active) return;
+      callbacks.onError(
+        translateFirebaseError(error, 'تعذر قراءة قائمة العمارات المرتبطة بحسابك.')
+      );
+    });
+
+  return () => {
+    active = false;
+    unsub?.();
+  };
 }
 
 export async function getHubBuildingDetails(buildingId: string): Promise<ResolvedHubBuilding | null> {
