@@ -1566,9 +1566,17 @@ export const InvitationsQrScreen: React.FC<{
   building: BuildingData;
   activeRole: DemoRole;
   isLiveMode?: boolean;
+  sovereignDeliveryCode?: string;
   onAddInvitation: (inv: Omit<Invitation, 'id' | 'code' | 'status'>) => void;
   onDeleteInvitation?: (invitationId: string, reason: string) => ActionOutcome;
-}> = ({ building, activeRole, isLiveMode = false, onAddInvitation, onDeleteInvitation }) => {
+}> = ({
+  building,
+  activeRole,
+  isLiveMode = false,
+  sovereignDeliveryCode,
+  onAddInvitation,
+  onDeleteInvitation,
+}) => {
   const isPresident = activeRole === 'رئيس اتحاد الملاك';
   const [selectedId, setSelectedId] = useState(
     building.invitations[0]?.id ?? ''
@@ -1782,7 +1790,7 @@ export const InvitationsQrScreen: React.FC<{
 
         <div className="lg:col-span-5 bg-white border border-slate-200 rounded-xl p-5 sm:p-6 flex flex-col items-center text-center space-y-4">
           {activeInv ? (() => {
-            const joinUrl = buildInviteJoinUrl(building.id, activeInv.code);
+            const joinUrl = buildInviteJoinUrl(building.id, activeInv.code, sovereignDeliveryCode);
             const inviteMsg = buildInviteWhatsAppMessage({
               buildingName: building.name,
               roleLabel: activeInv.role,

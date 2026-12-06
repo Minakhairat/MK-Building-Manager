@@ -33,9 +33,24 @@
         },
         "status": { "type": "string", "enum": ["pending", "active", "revoked"], "maxLength": 16 },
         "mode": { "type": "string", "enum": ["spark-live", "sovereign-blaze"], "maxLength": 32 },
-        "linkedAt": { "type": "string", "format": "date-time" }
+        "linkedAt": { "type": "string", "format": "date-time" },
+        "sovereignProjectId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sovereignConfig": { "type": "object" }
       },
       "required": ["buildingId", "buildingName", "roleHint", "status", "mode", "linkedAt"]
+    },
+    "SovereignProjectConfig": {
+      "title": "SovereignProjectConfig",
+      "description": "User-scoped public routing metadata for a client's isolated Firebase project (zero financial data).",
+      "type": "object",
+      "properties": {
+        "projectId": { "type": "string", "minLength": 3, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "buildingName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "mode": { "type": "string", "enum": ["spark", "blaze"], "maxLength": 16 },
+        "publicConfig": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["projectId", "buildingName", "publicConfig", "updatedAt"]
     },
     "HubBuildingDirectory": {
       "title": "HubBuildingDirectory",
@@ -139,11 +154,19 @@
         "method": { "type": "string", "maxLength": 40 },
         "referenceNumber": { "type": "string", "maxLength": 80 },
         "submittedAt": { "type": "string", "maxLength": 40 },
-        "status": { "type": "string", "enum": ["قيد المراجعة", "معتمد", "مرفوض"], "maxLength": 24 },
+        "status": { "type": "string", "enum": ["قيد المراجعة", "بانتظار الاعتماد الثاني", "معتمد", "مرفوض"], "maxLength": 40 },
         "accountId": { "type": "string", "enum": ["cash", "bank", "reserve"], "maxLength": 16 },
         "notes": { "type": "string", "maxLength": 400 },
         "proofPreviewDataUrl": { "type": "string", "maxLength": 350000 },
         "rejectionReason": { "type": "string", "maxLength": 300 },
+        "firstApprovedByUid": { "type": "string", "maxLength": 128 },
+        "firstApprovedByRole": { "type": "string", "maxLength": 60 },
+        "firstApprovedByName": { "type": "string", "maxLength": 120 },
+        "firstApprovedAt": { "type": "string", "maxLength": 40 },
+        "secondApprovedByUid": { "type": "string", "maxLength": 128 },
+        "secondApprovedByRole": { "type": "string", "maxLength": 60 },
+        "secondApprovedByName": { "type": "string", "maxLength": 120 },
+        "secondApprovedAt": { "type": "string", "maxLength": 40 },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["submissionId", "submittedByUid", "unitId", "ownerId", "amountEgp", "amountMinor", "method", "referenceNumber", "submittedAt", "status", "accountId", "createdAt"]
@@ -211,7 +234,11 @@
     },
     "/users/{uid}/buildingLinks/{buildingId}": {
       "schema": { "$ref": "#/entities/HubBuildingLink" },
-      "description": "User's personal list of linked buildings (Free Spark Live or Sovereign Blaze)."
+      "description": "User's personal list of linked buildings (Free Spark Live, Per-Client Sovereign, or Sovereign Blaze)."
+    },
+    "/users/{uid}/sovereignProjects/{projectId}": {
+      "schema": { "$ref": "#/entities/SovereignProjectConfig" },
+      "description": "User's saved per-client isolated Firebase project public routing configurations (zero financial data)."
     },
     "/buildings/{buildingId}": {
       "schema": { "$ref": "#/entities/HubBuildingDirectory" },

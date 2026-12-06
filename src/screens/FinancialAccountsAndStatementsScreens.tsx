@@ -8,6 +8,7 @@ import {
   computeUnitChargeLedger,
   computeUnitFinancials,
   formatEgp,
+  getCurrencySymbol,
   getTodayIsoDate,
 } from '../utils/calculations';
 import {
@@ -424,7 +425,7 @@ export const OwnerStatementScreen: React.FC<{
                     buildingName: building.name,
                     ownerName: consolidated.owner.name,
                     asOfDate: getTodayIsoDate(),
-                    currency: 'ج.م',
+                    currency: getCurrencySymbol(building.currency),
                     units: consolidated.units.map((u) => ({
                       unitNumber: u.unit.code,
                       outstanding: u.balanceDueEgp,
@@ -766,7 +767,7 @@ export const UnitStatementScreen: React.FC<{
                       ? summary.tenant?.name ?? 'المستأجر'
                       : summary.owner?.name ?? 'مالك الوحدة',
                     asOfDate: getTodayIsoDate(),
-                    currency: 'ج.م',
+                    currency: getCurrencySymbol(building.currency),
                     totalBilled: displayTotalBilled,
                     totalPaid: displayTotalPaid,
                     outstandingBalance: displayBalanceDue,

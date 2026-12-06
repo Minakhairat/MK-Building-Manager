@@ -19,6 +19,7 @@ import {
   computeUnitChargeLedger,
   computeUnitFinancials,
   formatEgp,
+  getCurrencySymbol,
   getTodayIsoDate,
 } from '../utils/calculations';
 import {
@@ -175,7 +176,7 @@ export const ResidentHomeScreen: React.FC<ResidentHomeScreenProps> = ({
         unitNumber: activeUnit.code,
         ownerName: residentName,
         asOfDate: getTodayIsoDate(),
-        currency: 'ج.م',
+        currency: getCurrencySymbol(building.currency),
         totalBilled: visibleTotalBilledEgp,
         totalPaid: visibleTotalPaidEgp,
         outstandingBalance: visibleOutstandingEgp,

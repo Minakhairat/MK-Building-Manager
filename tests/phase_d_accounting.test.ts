@@ -937,7 +937,7 @@ recordTest(
       issuedAt: '2026-12-05',
       issuedBy: 'أمين الصندوق (تجريبي)',
     });
-    if (!app1.ok) return { pass: false, actual: 'app1 failed', evidence: { app1 } };
+    if (!app1.ok || !app1.data) return { pass: false, actual: 'app1 failed', evidence: { app1 } };
 
     const lPaid = computeUnitChargeLedger(app1.building, 'u-a201');
 
@@ -989,15 +989,15 @@ recordTest(
       !revOfRev.ok &&
       revOfRev.code === 'CANNOT_REVERSE_REVERSAL' &&
       app2.ok &&
-      app2.data.receiptNumber === 'MK-2026-1010';
+      app2.data?.receiptNumber === 'MK-2026-1010';
 
     return {
       pass,
-      actual: `r1=${app1.data.receiptNumber}, rev=${rev.data.reversalReceipt.receiptNumber}, r2=${app2.ok ? app2.data.receiptNumber : 'ERR'}, bankRestored=${sRev.bankMinor === s0.bankMinor}, chargeReopened=${lRev.totalRemainingMinor === l0.totalRemainingMinor}`,
+      actual: `r1=${app1.data.receiptNumber}, rev=${rev.data.reversalReceipt.receiptNumber}, r2=${app2.ok ? app2.data?.receiptNumber : 'ERR'}, bankRestored=${sRev.bankMinor === s0.bankMinor}, chargeReopened=${lRev.totalRemainingMinor === l0.totalRemainingMinor}`,
       evidence: {
         r1: app1.data.receiptNumber,
         revNo: rev.data.reversalReceipt.receiptNumber,
-        r2: app2.ok ? app2.data.receiptNumber : null,
+        r2: app2.ok ? app2.data?.receiptNumber : null,
         seq2026: app2.ok ? app2.building.receiptSequences['2026'] : null,
         bankRestored: sRev.bankMinor === s0.bankMinor,
         remBefore: l0.totalRemainingMinor,
@@ -1035,7 +1035,7 @@ recordTest(
       issuedAt: '2026-12-05',
       issuedBy: 'أمين الصندوق',
     });
-    if (!appCash.ok) return { pass: false, actual: 'appCash failed', evidence: { appCash } };
+    if (!appCash.ok || !appCash.data) return { pass: false, actual: 'appCash failed', evidence: { appCash } };
     // Cash is now 26,750; spend 24,000 (dual-control approved) -> cash=2,750 < 5,000
     const spQ = postIncomeExpenseEntry(appCash.building, {
       type: 'مصروف',
@@ -1081,7 +1081,7 @@ recordTest(
       issuedAt: '2026-12-05',
       issuedBy: 'أمين الصندوق',
     });
-    if (!appOver.ok) return { pass: false, actual: 'appOver failed', evidence: { appOver } };
+    if (!appOver.ok || !appOver.data) return { pass: false, actual: 'appOver failed', evidence: { appOver } };
     const runNew = applyAssessmentRun(appOver.building, {
       assessmentRunId: 'run-casc-01',
       title: 'مطالبة لاختبار التراجع المتسلسل',

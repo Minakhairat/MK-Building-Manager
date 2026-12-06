@@ -28,6 +28,7 @@ import {
   computeUnitChargeLedger,
   evaluateAllocation,
   formatMinorEgp,
+  getCurrencySymbol,
   getTodayIsoDate,
   isCanonicalPeriod,
   isValidIsoDate,
@@ -41,6 +42,7 @@ export type DomainResult<T> =
   | { ok: false; code: string; error: string };
 
 let runNonce = 0;
+const OWNERSHIP_SUM_TOLERANCE_PCT = 0.01;
 
 export function generateAssessmentRunId(prefix = 'run'): string {
   runNonce += 1;
@@ -1025,7 +1027,7 @@ export function approvePaymentSubmission(
     approverName?: string;
     approverOwnerId?: string;
   }
-): DomainResult<Receipt> {
+): DomainResult<Receipt | null> {
   // A1: Strictly restrict payment approval to Association President and Treasurer
   const effectiveRole = payload.approverRole ?? 'أمين الصندوق';
   if (
@@ -1127,6 +1129,7 @@ export function approvePaymentSubmission(
 
     return {
       ok: true,
+      data: null,
       building: {
         ...building,
         paymentSubmissions: building.paymentSubmissions.map((s) =>
@@ -2405,7 +2408,7 @@ export function presidentUpdateAccount(
     entityId: params.accountId,
     entityLabel: prevMeta.label,
     reason: check.cleanReason,
-    summary: `تعديل الحساب "${prevMeta.label}" — الرصيد الافتتاحي من ${prevBalance} إلى ${nextBalance} ج.م`,
+    summary: `تعديل الحساب "${prevMeta.label}" — الرصيد الافتتاحي من ${prevBalance} إلى ${nextBalance} ${getCurrencySymbol(building.currency)}`,
     beforeSnapshot: {
       accountId: params.accountId,
       openingBalance: prevBalance,

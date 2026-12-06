@@ -23,8 +23,8 @@ export const UnitsScreen: React.FC<{
   building: BuildingData;
   activeRole: DemoRole;
   isLiveMode?: boolean;
-  onAddUnit: (unit: Omit<Unit, 'id'>) => ActionOutcome;
-  onUpdateUnit: (unit: Unit, reason?: string) => ActionOutcome;
+  onAddUnit: (unit: Omit<Unit, 'id'>, options?: { autoRebalanceTo100?: boolean }) => ActionOutcome;
+  onUpdateUnit: (unit: Unit, reason?: string, options?: { autoRebalanceTo100?: boolean }) => ActionOutcome;
   onDeleteUnit: (unitId: string, reason: string) => ActionOutcome;
   onRebalanceOwnershipShares?: () => ActionOutcome;
   onOpenUnitStatement: (unitId: string) => void;
@@ -64,6 +64,7 @@ export const UnitsScreen: React.FC<{
   const [status, setStatus] = useState<UnitStatus>('مشغولة بالمالك');
   const [monthlyBaseDuesEgp, setMonthlyBaseDuesEgp] = useState('0');
   const [oversightReason, setOversightReason] = useState('');
+  const [autoRebalanceTo100, setAutoRebalanceTo100] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
@@ -112,6 +113,7 @@ export const UnitsScreen: React.FC<{
     setStatus('شاغرة');
     setMonthlyBaseDuesEgp('0');
     setOversightReason('');
+    setAutoRebalanceTo100(false);
     setFormError(null);
     setFieldErrors({});
     setModalOpen(true);
@@ -135,6 +137,7 @@ export const UnitsScreen: React.FC<{
     setStatus(u.status);
     setMonthlyBaseDuesEgp(String(u.monthlyBaseDuesEgp));
     setOversightReason('');
+    setAutoRebalanceTo100(false);
     setFormError(null);
     setFieldErrors({});
     setModalOpen(true);
@@ -184,8 +187,12 @@ export const UnitsScreen: React.FC<{
       monthlyBaseDuesEgp: Math.max(0, Number(monthlyBaseDuesEgp) || 0),
     };
     const outcome = editingUnit
-      ? onUpdateUnit({ ...editingUnit, ...payload }, oversightReason.trim() || undefined)
-      : onAddUnit(payload);
+      ? onUpdateUnit(
+          { ...editingUnit, ...payload },
+          oversightReason.trim() || undefined,
+          { autoRebalanceTo100 }
+        )
+      : onAddUnit(payload, { autoRebalanceTo100 });
     if (!outcome.ok) {
       setFormError(outcome.error ?? 'تعذر حفظ بيانات الوحدة.');
       return;
@@ -773,13 +780,28 @@ export const UnitsScreen: React.FC<{
                 />
                 <span
                   className={`text-[11px] font-mono-num block ${
-                    Math.abs(projectedOwnershipPct - 100) > 0.01
-                      ? 'text-amber-700'
-                      : 'text-emerald-700'
+                    projectedOwnershipPct > 100.01
+                      ? 'text-rose-700 font-semibold'
+                      : Math.abs(projectedOwnershipPct - 100) > 0.01
+                        ? 'text-amber-700'
+                        : 'text-emerald-700'
                   }`}
                 >
                   مجموع نسب العمارة بعد الحفظ: {formatCleanDecimal(projectedOwnershipPct)}%
                 </span>
+                {projectedOwnershipPct > 100.01 && (
+                  <label className="mt-1.5 flex items-start gap-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-950 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoRebalanceTo100}
+                      onChange={(e) => setAutoRebalanceTo100(e.target.checked)}
+                      className="mt-0.5 rounded border-amber-400 text-teal-700"
+                    />
+                    <span>
+                      تجاوز المجموع 100% ممنوع — فعّل هذا الخيار لإعادة توزيع نسب جميع الوحدات تلقائياً على 100% حسب المساحة عند الحفظ.
+                    </span>
+                  </label>
+                )}
                 {fieldErrors.ownershipSharePct && (
                   <span className="text-[11px] text-rose-700 block">
                     {fieldErrors.ownershipSharePct}

@@ -547,7 +547,7 @@ recordTest(
       issuedAt: '2026-12-05',
       issuedBy: 'أمين الصندوق (تجريبي)',
     });
-    if (!r1.ok) return { pass: false, actual: `sub-1 failed: ${r1.error}`, evidence: { r1 } };
+    if (!r1.ok || !r1.data) return { pass: false, actual: `sub-1 failed: ${!r1.ok ? r1.error : 'no receipt'}`, evidence: { r1 } };
 
     // Double-approval blocked
     const rDup = approvePaymentSubmission(r1.building, {
@@ -566,7 +566,7 @@ recordTest(
       issuedAt: '2026-12-06',
       issuedBy: 'أمين الصندوق (تجريبي)',
     });
-    if (!r2.ok) return { pass: false, actual: `sub-2 failed: ${r2.error}`, evidence: { r2 } };
+    if (!r2.ok || !r2.data) return { pass: false, actual: `sub-2 failed: ${!r2.ok ? r2.error : 'no receipt'}`, evidence: { r2 } };
 
     // Fiscal year rollover to 2027
     const b1Rollover: BuildingData = {
@@ -607,19 +607,19 @@ recordTest(
       rDup.code === 'SUBMISSION_ALREADY_PROCESSED' &&
       r2.data.receiptNumber === 'MK-2026-1010' &&
       r2027.ok &&
-      r2027.data.receiptNumber === 'MK-2027-0001' &&
+      r2027.data?.receiptNumber === 'MK-2027-0001' &&
       rB2.ok &&
-      rB2.data.receiptNumber === 'YZ-2026-105';
+      rB2.data?.receiptNumber === 'YZ-2026-105';
 
     return {
       pass,
-      actual: `b1_1=${r1.data.receiptNumber}, b1_afterDelete=${r2.data.receiptNumber}, b1_2027=${r2027.ok ? r2027.data.receiptNumber : 'ERR'}, b2=${rB2.ok ? rB2.data.receiptNumber : 'ERR'}`,
+      actual: `b1_1=${r1.data.receiptNumber}, b1_afterDelete=${r2.data.receiptNumber}, b1_2027=${r2027.ok ? r2027.data?.receiptNumber : 'ERR'}, b2=${rB2.ok ? rB2.data?.receiptNumber : 'ERR'}`,
       evidence: {
         r1Num: r1.data.receiptNumber,
         dupBlocked: !rDup.ok,
         r2Num: r2.data.receiptNumber,
-        r2027Num: r2027.ok ? r2027.data.receiptNumber : null,
-        rB2Num: rB2.ok ? rB2.data.receiptNumber : null,
+        r2027Num: r2027.ok ? r2027.data?.receiptNumber : null,
+        rB2Num: rB2.ok ? rB2.data?.receiptNumber : null,
       },
     };
   }
@@ -1272,7 +1272,7 @@ recordTest(
       issuedAt: '2026-12-05',
       issuedBy: 'رئيس اتحاد الملاك (تجريبي)',
     });
-    if (!p1.ok) return { pass: false, actual: `Approve failed: ${p1.error}`, evidence: { p1 } };
+    if (!p1.ok || !p1.data) return { pass: false, actual: `Approve failed: ${!p1.ok ? p1.error : 'no receipt'}`, evidence: { p1 } };
 
     const s1 = computeBuildingSummary(p1.building);
     const ua201Before = computeUnitFinancials(b0, 'u-a201')!;

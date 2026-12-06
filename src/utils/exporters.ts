@@ -48,8 +48,9 @@ function num(minor: number): { value: string; numeric: true } {
 
 export function buildFinancialSummaryCsv(building: BuildingData): string {
   const s = computeBuildingSummary(building);
+  const cur = building.currency ?? 'EGP';
   const rows: Array<Array<{ value: string | number; numeric?: boolean }>> = [
-    [txt('البند المالي (DEMO / NON-PRODUCTION)'), txt('رمز الحساب'), txt('القيمة (EGP)')],
+    [txt('البند المالي'), txt('رمز الحساب'), txt(`القيمة (${cur})`)],
     [txt('الصندوق النقدي'), txt('1010'), num(s.cashMinor)],
     [txt('الحساب البنكي الجاري'), txt('1020'), num(s.bankMinor)],
     [txt('صندوق الاحتياطي الرأسمالي'), txt('3020'), num(s.reserveMinor)],
@@ -65,6 +66,7 @@ export function buildFinancialSummaryCsv(building: BuildingData): string {
 }
 
 export function buildUnitReceivablesCsv(building: BuildingData): string {
+  const cur = building.currency ?? 'EGP';
   const rows: Array<Array<{ value: string | number; numeric?: boolean }>> = [
     [
       txt('رمز الوحدة'),
@@ -72,10 +74,10 @@ export function buildUnitReceivablesCsv(building: BuildingData): string {
       txt('المالك'),
       txt('المساحة (م²)'),
       txt('نسبة الملكية (%)'),
-      txt('إجمالي المطالبات (EGP)'),
-      txt('إجمالي المسدد (EGP)'),
-      txt('المتأخرات المستحقة 1200 (EGP)'),
-      txt('الدفعات المقدمة 2100 (EGP)'),
+      txt(`إجمالي المطالبات (${cur})`),
+      txt(`إجمالي المسدد (${cur})`),
+      txt(`المتأخرات المستحقة 1200 (${cur})`),
+      txt(`الدفعات المقدمة 2100 (${cur})`),
     ],
   ];
 
@@ -122,15 +124,16 @@ export function buildUnitReceivablesCsv(building: BuildingData): string {
 export function buildUnitStatementCsv(building: BuildingData, unitId: string): string {
   const fin = computeUnitFinancials(building, unitId);
   const chargeLedger = computeUnitChargeLedger(building, unitId);
+  const cur = building.currency ?? 'EGP';
   const rows: Array<Array<{ value: string | number; numeric?: boolean }>> = [
     [
       txt('نوع السطر'),
       txt('التاريخ'),
       txt('الفترة'),
       txt('البيان / المرجع'),
-      txt('المبلغ (EGP)'),
-      txt('المسدد على البند (EGP)'),
-      txt('المتبقي على البند (EGP)'),
+      txt(`المبلغ (${cur})`),
+      txt(`المسدد على البند (${cur})`),
+      txt(`المتبقي على البند (${cur})`),
       txt('الحالة'),
     ],
   ];
@@ -192,14 +195,15 @@ export function buildUnitStatementCsv(building: BuildingData, unitId: string): s
 
 export function buildOwnerStatementCsv(building: BuildingData, ownerId: string): string {
   const cons = computeOwnerConsolidated(building, ownerId);
+  const cur = building.currency ?? 'EGP';
   const rows: Array<Array<{ value: string | number; numeric?: boolean }>> = [
     [
       txt('رمز الوحدة'),
       txt('النوع'),
-      txt('المطالبات (EGP)'),
-      txt('المسدد (EGP)'),
-      txt('المستحق 1200 (EGP)'),
-      txt('الدفعات المقدمة 2100 (EGP)'),
+      txt(`المطالبات (${cur})`),
+      txt(`المسدد (${cur})`),
+      txt(`المستحق 1200 (${cur})`),
+      txt(`الدفعات المقدمة 2100 (${cur})`),
     ],
   ];
 
@@ -228,6 +232,7 @@ export function buildOwnerStatementCsv(building: BuildingData, ownerId: string):
 }
 
 export function buildExpensesCsv(building: BuildingData): string {
+  const cur = building.currency ?? 'EGP';
   const rows: Array<Array<{ value: string | number; numeric?: boolean }>> = [
     [
       txt('المرجع'),
@@ -237,7 +242,7 @@ export function buildExpensesCsv(building: BuildingData): string {
       txt('البند'),
       txt('البيان'),
       txt('الحساب'),
-      txt('المبلغ الصافي (EGP)'),
+      txt(`المبلغ الصافي (${cur})`),
     ],
   ];
 
@@ -298,13 +303,14 @@ export function buildExpensesCsv(building: BuildingData): string {
 
 export function buildBudgetVarianceCsv(building: BuildingData, fiscalYear?: string): string {
   const bv = computeBudgetVariance(building, fiscalYear);
+  const cur = building.currency ?? 'EGP';
   const rows: Array<Array<{ value: string | number; numeric?: boolean }>> = [
     [
       txt('السنة المالية'),
       txt('البند'),
-      txt('المخطط (EGP)'),
-      txt('الفعلي المرحّل (EGP)'),
-      txt('المتبقي / التجاوز (EGP)'),
+      txt(`المخطط (${cur})`),
+      txt(`الفعلي المرحّل (${cur})`),
+      txt(`المتبقي / التجاوز (${cur})`),
       txt('نسبة التنفيذ (%)'),
       txt('الحالة'),
     ],
@@ -387,10 +393,11 @@ export function buildFinancialWorkbookExcelXml(
 ): string {
   const s = computeBuildingSummary(building);
   const bv = computeBudgetVariance(building, fiscalYear);
+  const cur = building.currency ?? 'EGP';
 
   const sheet1 = xmlWorksheet(
     'الملخص المالي',
-    ['البند المالي (DEMO)', 'رمز الحساب', 'القيمة (EGP)'],
+    ['البند المالي', 'رمز الحساب', `القيمة (${cur})`],
     [
       [txt('العقار'), txt(building.name), txt(getTodayIsoDate())],
       [txt('الصندوق النقدي'), txt('1010'), num(s.cashMinor)],
@@ -421,7 +428,7 @@ export function buildFinancialWorkbookExcelXml(
   }
   const sheet2 = xmlWorksheet(
     'ذمم الوحدات',
-    ['الوحدة', 'المالك', 'المطالبات (EGP)', 'المسدد (EGP)', 'المتأخرات 1200', 'دفعات مقدمة 2100'],
+    ['الوحدة', 'المالك', `المطالبات (${cur})`, `المسدد (${cur})`, 'المتأخرات 1200', 'دفعات مقدمة 2100'],
     unitRows
   );
 
@@ -442,7 +449,7 @@ export function buildFinancialWorkbookExcelXml(
     });
   const sheet3 = xmlWorksheet(
     'المصروفات والإيرادات',
-    ['المرجع', 'التاريخ', 'النوع', 'الحالة', 'البند', 'البيان', 'الأثر المالي (EGP)'],
+    ['المرجع', 'التاريخ', 'النوع', 'الحالة', 'البند', 'البيان', `الأثر المالي (${cur})`],
     expRows
   );
 
@@ -468,7 +475,7 @@ export function buildFinancialWorkbookExcelXml(
   ];
   const sheet4 = xmlWorksheet(
     'الميزانية مقابل الفعلي',
-    ['السنة', 'البند', 'المخطط (EGP)', 'الفعلي (EGP)', 'الفرق (EGP)', 'النسبة %', 'الحالة'],
+    ['السنة', 'البند', `المخطط (${cur})`, `الفعلي (${cur})`, `الفرق (${cur})`, 'النسبة %', 'الحالة'],
     budgetRows
   );
 

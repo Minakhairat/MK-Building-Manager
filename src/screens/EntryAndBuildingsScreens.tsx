@@ -1,7 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Archive, ArrowLeft, Building2, Check, Pencil, Plus, Search, ShieldAlert, X } from 'lucide-react';
-import type { BuildingData, DemoRole, ScreenId } from '../types';
-import { computeBuildingSummary, formatEgp, formatPct } from '../utils/calculations';
+import type { BuildingData, CurrencyCode, DemoRole, ScreenId } from '../types';
+import {
+  SUPPORTED_CURRENCIES,
+  computeBuildingSummary,
+  formatEgp,
+  formatPct,
+  getCurrencyNameAr,
+  getCurrencySymbol,
+} from '../utils/calculations';
 import type { HubBuildingLink } from '../services/hubDirectoryService';
 
 const ROLES: Array<{ role: DemoRole; desc: string }> = [
@@ -190,6 +197,7 @@ export const BuildingSwitcherScreen: React.FC<{
     address: string;
     associationName: string;
     totalFloors: number;
+    currency?: CurrencyCode;
   }) => void;
   onRenameBuilding?: (buildingId: string, newName: string) => void;
   onArchiveBuilding?: (buildingId: string) => void;
@@ -214,6 +222,7 @@ export const BuildingSwitcherScreen: React.FC<{
   const [address, setAddress] = useState('');
   const [associationName, setAssociationName] = useState('');
   const [totalFloors, setTotalFloors] = useState(6);
+  const [currency, setCurrency] = useState<CurrencyCode>('EGP');
   const [createErrors, setCreateErrors] = useState<{ name?: string; city?: string }>({});
 
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -284,11 +293,13 @@ export const BuildingSwitcherScreen: React.FC<{
       address: address.trim() || 'عنوان العقار',
       associationName: associationName.trim() || `اتحاد ملاك ${name.trim()}`,
       totalFloors: Math.max(1, Number(totalFloors) || 5),
+      currency,
     });
     setName('');
     setDistrict('');
     setAddress('');
     setAssociationName('');
+    setCurrency('EGP');
     setCreateErrors({});
     setShowCreate(false);
   };
@@ -532,7 +543,7 @@ export const BuildingSwitcherScreen: React.FC<{
         >
           <div className="flex items-center justify-between">
             <div className="font-display text-sm font-bold text-slate-900">
-              إنشاء عقار تجريبي جديد (يبدأ فارغاً بالكامل برصيد 0 ج.م)
+              إنشاء عقار تجريبي جديد (يبدأ فارغاً بالكامل برصيد 0 {getCurrencySymbol(currency)})
             </div>
             <button
               type="button"
@@ -603,6 +614,20 @@ export const BuildingSwitcherScreen: React.FC<{
                 onChange={(e) => setTotalFloors(Number(e.target.value))}
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 font-mono-num"
               />
+            </label>
+            <label className="block text-xs text-slate-600 space-y-1">
+              <span>العملة المعتمدة</span>
+              <select
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 bg-white"
+              >
+                {SUPPORTED_CURRENCIES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.nameAr}
+                  </option>
+                ))}
+              </select>
             </label>
           </div>
           <div className="flex items-center gap-3">
@@ -832,6 +857,7 @@ export const BuildingInfoScreen: React.FC<{
   const [address, setAddress] = useState(building.address);
   const [associationName, setAssociationName] = useState(building.associationName);
   const [totalFloors, setTotalFloors] = useState(building.totalFloors);
+  const [currency, setCurrency] = useState<CurrencyCode>(building.currency ?? 'EGP');
   const [reason, setReason] = useState('');
   const [reasonError, setReasonError] = useState('');
 
@@ -845,9 +871,10 @@ export const BuildingInfoScreen: React.FC<{
     setAddress(building.address);
     setAssociationName(building.associationName);
     setTotalFloors(building.totalFloors);
+    setCurrency(building.currency ?? 'EGP');
     setReason('');
     setReasonError('');
-  }, [building.id]);
+  }, [building.id, building.currency]);
 
   const summary = computeBuildingSummary(building);
   const totalArea = building.units.reduce((s, u) => s + u.areaSqm, 0);
@@ -866,6 +893,7 @@ export const BuildingInfoScreen: React.FC<{
         address: address.trim() || building.address,
         associationName: associationName.trim() || building.associationName,
         totalFloors: Math.max(1, Number(totalFloors) || building.totalFloors),
+        currency,
       },
       reason.trim()
     );
@@ -895,6 +923,7 @@ export const BuildingInfoScreen: React.FC<{
               setAddress(building.address);
               setAssociationName(building.associationName);
               setTotalFloors(building.totalFloors);
+              setCurrency(building.currency ?? 'EGP');
               setReason('');
               setReasonError('');
               setEditing((v) => !v);
@@ -967,6 +996,20 @@ export const BuildingInfoScreen: React.FC<{
                 className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 font-mono-num"
               />
             </label>
+            <label className="block text-xs text-slate-600 space-y-1">
+              <span>العملة المعتمدة للعمارة</span>
+              <select
+                value={currency}
+                onChange={(e) => setCurrency(e.target.value as CurrencyCode)}
+                className="w-full px-3 py-2 border border-slate-200 rounded-lg text-sm text-slate-900 bg-white"
+              >
+                {SUPPORTED_CURRENCIES.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.nameAr}
+                  </option>
+                ))}
+              </select>
+            </label>
             <label className="block text-xs text-slate-600 space-y-1 sm:col-span-2">
               <span>سبب التعديل (يُسجّل لرقابة أمين الصندوق وعضو مجلس الإدارة)</span>
               <input
@@ -1019,7 +1062,13 @@ export const BuildingInfoScreen: React.FC<{
                 {building.builtYear} · {building.totalFloors} أدوار
               </dd>
             </div>
-            <div className="sm:col-span-2">
+            <div>
+              <dt className="text-xs text-slate-500">العملة المعتمدة</dt>
+              <dd className="font-semibold text-slate-800 mt-0.5">
+                {getCurrencyNameAr(building.currency)}
+              </dd>
+            </div>
+            <div>
               <dt className="text-xs text-slate-500">العنوان الكامل</dt>
               <dd className="text-slate-800 mt-0.5">{building.address}</dd>
             </div>

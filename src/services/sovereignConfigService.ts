@@ -533,7 +533,7 @@ export async function saveUserSovereignProject(
         {
           projectId: record.projectId,
           buildingName: record.buildingName,
-          mode: record.mode,
+          mode: record.mode ?? 'spark',
           publicConfig: record.publicConfig,
           updatedAt: serverTimestamp(),
         },

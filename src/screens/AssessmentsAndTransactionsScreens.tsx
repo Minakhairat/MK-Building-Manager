@@ -38,6 +38,7 @@ import {
   evaluateAllocation,
   formatEgp,
   formatMinorEgp,
+  getCurrencySymbol,
   getTodayIsoDate,
   minorToEgp,
   parseEgpToMinor,
@@ -2312,8 +2313,13 @@ export const PaymentsScreen: React.FC<{
   const [deletingReceipt, setDeletingReceipt] = useState<Receipt | null>(null);
 
   const pendingCount = visibleSubmissions.filter(
-    (s) => s.status === 'قيد المراجعة'
+    (s) => s.status === 'قيد المراجعة' || s.status === 'بانتظار الاعتماد الثاني'
   ).length;
+
+  const dualControlPolicy = building.expenseApprovalPolicy ?? {
+    enabled: true,
+    dualControlThresholdMinor: 500000,
+  };
 
   const currentYear = getTodayIsoDate().slice(0, 4);
   const nextReceiptPreview = `${building.receiptPrefix}-${currentYear}-${String(
@@ -2327,7 +2333,9 @@ export const PaymentsScreen: React.FC<{
       setActionError(outcome.error ?? 'تعذر اعتماد طلب السداد.');
       return;
     }
-    setActionBanner('تم اعتماد طلب السداد وإصدار الإيصال المتسلسل بنجاح.');
+    setActionBanner(
+      outcome.message ?? 'تم اعتماد طلب السداد وإصدار الإيصال المتسلسل بنجاح.'
+    );
   };
 
   return (
@@ -2401,6 +2409,22 @@ export const PaymentsScreen: React.FC<{
               ) ||
               Boolean(sub.submittedByRole && sub.submittedByRole === activeRole) ||
               Boolean(currentActorOwnerId && sub.ownerId === currentActorOwnerId);
+            const subAmountMinor =
+              sub.amountMinor !== undefined ? sub.amountMinor : Math.round(sub.amountEgp * 100);
+            const needsDualControl =
+              Boolean(dualControlPolicy.enabled) &&
+              subAmountMinor > (dualControlPolicy.dualControlThresholdMinor ?? 500000);
+            const isAwaitingSecond = sub.status === 'بانتظار الاعتماد الثاني';
+            const isSameFirstApprover =
+              isAwaitingSecond &&
+              (Boolean(sub.firstApprovedByRole && sub.firstApprovedByRole === activeRole) ||
+                Boolean(
+                  sub.firstApprovedByUid &&
+                    currentActorUid &&
+                    sub.firstApprovedByUid === currentActorUid
+                ));
+            const isActionablePending =
+              sub.status === 'قيد المراجعة' || isAwaitingSecond;
             return (
               <div
                 key={sub.id}
@@ -2424,6 +2448,16 @@ export const PaymentsScreen: React.FC<{
                   <div className="text-xs text-slate-600">
                     الفترة: {sub.period} {sub.notes ? `· ${sub.notes}` : ''}
                   </div>
+                  {needsDualControl && isActionablePending && (
+                    <div className="inline-flex items-center gap-1.5 px-2 py-0.5 bg-indigo-50 border border-indigo-200 rounded text-[11px] font-semibold text-indigo-900">
+                      <ShieldCheck className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                      <span>
+                        {isAwaitingSecond
+                          ? `رقابة مزدوجة (1/2 مكتمل بواسطة ${sub.firstApprovedByRole ?? sub.firstApprovedByName ?? 'مسؤول مالي'}) — بانتظار الاعتماد النهائي`
+                          : `يتطلب اعتمادين مزدوجين (تجاوز الحد ${formatMinorEgp(dualControlPolicy.dualControlThresholdMinor ?? 500000, building.currency)})`}
+                      </span>
+                    </div>
+                  )}
                   {sub.reopenedFromReversalId && sub.status === 'قيد المراجعة' && (
                     <div className="inline-block px-2 py-0.5 bg-amber-50 border border-amber-200 rounded text-[11px] font-semibold text-amber-800">
                       أُعيد فتحه بعد عكس الإيصال — بانتظار المراجعة مجدداً
@@ -2434,29 +2468,43 @@ export const PaymentsScreen: React.FC<{
                       سبب الرفض: {sub.rejectionReason}
                     </div>
                   )}
-                  {canApproveOrReverse && sub.status === 'قيد المراجعة' && isSelfSubmitted && (
+                  {canApproveOrReverse && isActionablePending && isSelfSubmitted && (
                     <div className="text-[11px] text-amber-800 font-semibold">
                       لا يمكن اعتماد طلب رفعته بنفسك (فصل المهام — يتطلب اعتماد مسؤول آخر).
                     </div>
                   )}
+                  {canApproveOrReverse && isAwaitingSecond && isSameFirstApprover && (
+                    <div className="text-[11px] text-amber-800 font-semibold">
+                      تم تسجيل الاعتماد الأول بدورك ({sub.firstApprovedByRole}) — يلزم الاعتماد النهائي من{' '}
+                      {activeRole === 'رئيس اتحاد الملاك' ? 'أمين الصندوق' : 'رئيس اتحاد الملاك'}.
+                    </div>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {sub.status === 'قيد المراجعة' ? (
+                  {isActionablePending ? (
                     canApproveOrReverse ? (
                       <>
                         <button
                           type="button"
-                          disabled={isSelfSubmitted}
+                          disabled={isSelfSubmitted || isSameFirstApprover}
                           onClick={() => handleApprove(sub.id)}
                           title={
                             isSelfSubmitted
                               ? 'لا يمكن اعتماد طلب رفعته بنفسك (فصل المهام)'
-                              : undefined
+                              : isSameFirstApprover
+                                ? 'الرقابة المزدوجة تتطلب اعتماد المسؤول المالي الآخر'
+                                : undefined
                           }
                           className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 disabled:bg-slate-300 disabled:text-slate-600 disabled:cursor-not-allowed whitespace-nowrap"
                         >
                           <CheckCircle2 className="w-4 h-4" />
-                          <span>اعتماد وإصدار إيصال</span>
+                          <span>
+                            {isAwaitingSecond
+                              ? 'الاعتماد النهائي وإصدار الإيصال (2/2)'
+                              : needsDualControl
+                                ? 'اعتماد مبدئي (1/2)'
+                                : 'اعتماد وإصدار إيصال'}
+                          </span>
                         </button>
                         <button
                           type="button"
@@ -2473,7 +2521,9 @@ export const PaymentsScreen: React.FC<{
                       </>
                     ) : (
                       <span className="text-xs font-semibold text-amber-700">
-                        قيد مراجعة أمين الصندوق (للقراءة فقط)
+                        {isAwaitingSecond
+                          ? 'بانتظار الاعتماد المالي الثاني (للقراءة فقط)'
+                          : 'قيد مراجعة أمين الصندوق (للقراءة فقط)'}
                       </span>
                     )
                   ) : (
@@ -2884,7 +2934,7 @@ export const PaymentsScreen: React.FC<{
                   unitNumber: u?.code ?? previewReceipt.unitId,
                   payerName: p?.name ?? 'مالك الوحدة',
                   amount: previewReceipt.amountEgp,
-                  currency: 'ج.م',
+                  currency: getCurrencySymbol(building.currency),
                   paymentDate: previewReceipt.issuedAt,
                   paymentMethodLabel: previewReceipt.method,
                 });

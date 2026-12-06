@@ -6,6 +6,7 @@ import type {
   BuildingData,
   BuildingMembership,
   ChargeItem,
+  CurrencyCode,
   DemoRole,
   ExpenseIncomeEntry,
   FinancialAccountId,
@@ -47,16 +48,17 @@ import {
   updateUnitInBuilding,
   upsertBudgetLine,
 } from './utils/accountingEngine';
-import { getTodayIsoDate } from './utils/calculations';
+import { getTodayIsoDate, setActiveDisplayCurrency } from './utils/calculations';
 import { Layout, isScreenAllowedForRole } from './components/Layout';
 import { AuthEntryScreen } from './screens/AuthEntryScreen';
-import { resolveHubConfig } from './config/hubConfig';
+import { isHubConfiguredSync, resolveHubConfig } from './config/hubConfig';
 import {
   getHubPlatformIdToken,
   signOutHub,
   subscribeHubAuth,
   type HubUserProfile,
 } from './services/hubAuthService';
+import { translateFirebaseError } from './services/hubFirestoreError';
 import {
   getHubBuildingDetails,
   listUserHubBuildings,
@@ -74,7 +76,10 @@ import {
   subscribeLiveTenantBuilding,
 } from './services/tenantLiveRepository';
 import {
+  clearRegisteredSovereignConfigs,
+  getBuildingSovereignConfig,
   persistSparkBuildingChanges,
+  registerBuildingSovereignConfig,
   sparkArchiveWorkspaceLink,
   sparkCreateInvite,
   sparkCreateTicket,
@@ -90,6 +95,12 @@ import {
   subscribeSparkWorkspace,
   type LedgerSectionId,
 } from './services/sparkWorkspaceService';
+import {
+  disposeAllSovereignApps,
+  encodeSovereignDeliveryCode,
+  readInitialSovereignConfigParam,
+  type SovereignDeliveryPayload,
+} from './services/sovereignConfigService';
 
 // E2: Lazy-load screens to keep initial bundle lean and fast on mobile
 const BuildingInfoScreen = lazy(() =>
@@ -183,15 +194,65 @@ export interface ActionOutcome {
   ok: boolean;
   code?: string;
   error?: string;
+  stage?: 'first_approved' | 'final_approved';
+  message?: string;
 }
+
+const LAST_LIVE_BUILDING_KEY = 'mk_bm_last_live_building_id';
+const PENDING_JOIN_STORAGE_KEY = 'mk_bm_pending_join_params';
 
 function readInitialQrJoinParams(): { code: string; buildingId: string; isJoin: boolean } {
   if (typeof window === 'undefined') return { code: '', buildingId: '', isJoin: false };
   const params = new URLSearchParams(window.location.search);
-  const code = params.get('c')?.trim() ?? '';
-  const buildingId = params.get('b')?.trim() ?? '';
-  const isJoin = window.location.pathname.includes('/join') || Boolean(code);
-  return { code, buildingId, isJoin };
+  const urlCode = params.get('c')?.trim() ?? '';
+  const urlBuildingId = params.get('b')?.trim() ?? '';
+  const urlIsJoin = window.location.pathname.includes('/join') || Boolean(urlCode) || Boolean(urlBuildingId);
+  if (urlIsJoin) {
+    try {
+      sessionStorage.setItem(
+        PENDING_JOIN_STORAGE_KEY,
+        JSON.stringify({ code: urlCode, buildingId: urlBuildingId })
+      );
+    } catch {
+      // Ignore restricted sessionStorage
+    }
+    return { code: urlCode, buildingId: urlBuildingId, isJoin: true };
+  }
+  try {
+    const raw = sessionStorage.getItem(PENDING_JOIN_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { code?: string; buildingId?: string };
+      if (parsed.code || parsed.buildingId) {
+        return {
+          code: String(parsed.code ?? '').trim(),
+          buildingId: String(parsed.buildingId ?? '').trim(),
+          isJoin: true,
+        };
+      }
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return { code: '', buildingId: '', isJoin: false };
+}
+
+function clearPendingJoinPersistence(): void {
+  try {
+    sessionStorage.removeItem(PENDING_JOIN_STORAGE_KEY);
+  } catch {
+    // Ignore
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.has('b') || url.searchParams.has('c') || url.searchParams.has('cfg') || url.pathname.includes('/join')) {
+        const cleanPath = url.pathname.replace(/\/join\/?$/, '/') || '/';
+        window.history.replaceState({}, document.title, cleanPath);
+      }
+    } catch {
+      // Ignore in restricted iframe histories
+    }
+  }
 }
 
 function hydrateInitialDemoBuildings(): BuildingData[] {
@@ -216,6 +277,7 @@ function hydrateInitialDemoBuildings(): BuildingData[] {
 
 export const App: React.FC = () => {
   const initialQr = React.useMemo(() => readInitialQrJoinParams(), []);
+  const initialSovereign = React.useMemo(() => readInitialSovereignConfigParam(), []);
   const [buildings, setBuildings] = useState<BuildingData[]>(() => hydrateInitialDemoBuildings());
   const [activeBuildingId, setActiveBuildingId] = useState<string>(() =>
     initialQr.buildingId && INITIAL_BUILDINGS.some((b) => b.id === initialQr.buildingId)
@@ -224,7 +286,11 @@ export const App: React.FC = () => {
   );
   const [activeRole, setActiveRole] = useState<DemoRole>('رئيس اتحاد الملاك');
   const [activeScreen, setActiveScreen] = useState<ScreenId>(() =>
-    initialQr.isJoin ? 'join-building' : 'login'
+    initialQr.isJoin
+      ? 'join-building'
+      : initialSovereign
+        ? 'onboarding-wizard'
+        : 'login'
   );
   const [selectedOwnerId, setSelectedOwnerId] = useState<string>(
     INITIAL_BUILDINGS[0].people[0].id
@@ -234,6 +300,8 @@ export const App: React.FC = () => {
   );
   const [pendingJoinCode, setPendingJoinCode] = useState<string>(initialQr.code);
   const [pendingJoinBuildingId, setPendingJoinBuildingId] = useState<string>(initialQr.buildingId);
+  const [pendingSovereignPayload, setPendingSovereignPayload] =
+    useState<SovereignDeliveryPayload | null>(initialSovereign);
   const [joinedDemoScope, setJoinedDemoScope] = useState<{
     buildingId: string;
     ownerId?: string;
@@ -241,17 +309,24 @@ export const App: React.FC = () => {
     fullName?: string;
   } | null>(null);
 
-  // Live Mode state (supports Free Spark Live Workspaces AND Sovereign Blaze Independent Projects)
-  const [hubConfigured, setHubConfigured] = useState<boolean>(false);
+  // Live Mode state (supports Free Spark Live Workspaces, Per-Client Sovereign Projects, AND Blaze Independent Projects)
+  const [hubConfigured, setHubConfigured] = useState<boolean>(() => isHubConfiguredSync());
   const [hubUser, setHubUser] = useState<HubUserProfile | null>(null);
   const [hubBuildings, setHubBuildings] = useState<HubBuildingLink[]>([]);
   const [isLiveMode, setIsLiveMode] = useState<boolean>(false);
   const [liveModeKind, setLiveModeKind] = useState<'none' | 'spark-live' | 'sovereign-blaze'>('none');
   const [liveBuilding, setLiveBuilding] = useState<BuildingData | null>(null);
+  const [liveMemberUnitSummary, setLiveMemberUnitSummary] = useState<string>('');
   const [liveConnecting, setLiveConnecting] = useState<boolean>(false);
   const [liveError, setLiveError] = useState<string | null>(null);
   const [revocationNotice, setRevocationNotice] = useState<string | null>(null);
   const sparkUnsubRef = React.useRef<(() => void) | null>(null);
+  const signingOutRef = React.useRef<boolean>(false);
+  const autoRestoredRef = React.useRef<boolean>(false);
+  const activeScreenRef = React.useRef<ScreenId>(activeScreen);
+  activeScreenRef.current = activeScreen;
+  const hubUserRef = React.useRef<HubUserProfile | null>(hubUser);
+  hubUserRef.current = hubUser;
 
   useEffect(() => {
     let active = true;
@@ -260,22 +335,52 @@ export const App: React.FC = () => {
     });
     const unsubAuth = subscribeHubAuth((u) => {
       setHubUser(u);
+      hubUserRef.current = u;
       if (u) {
+        setLiveError(null);
         void listUserHubBuildings(u.uid)
           .then((links) => {
-            if (active) setHubBuildings(links);
+            if (!active) return;
+            setHubBuildings(links);
+            // Section 0.5: Auto-restore active Live workspace on page reload when not handling an invite or setup link
+            if (
+              !autoRestoredRef.current &&
+              !initialQr.isJoin &&
+              !initialSovereign &&
+              activeScreenRef.current === 'login' &&
+              links.length > 0
+            ) {
+              let savedId: string | null = null;
+              try {
+                savedId = localStorage.getItem(LAST_LIVE_BUILDING_KEY);
+              } catch {
+                savedId = null;
+              }
+              const targetLink =
+                (savedId ? links.find((l) => l.buildingId === savedId) : undefined) ??
+                (links.length === 1 ? links[0] : undefined);
+              if (targetLink) {
+                autoRestoredRef.current = true;
+                void handleOpenLiveBuilding(targetLink, u);
+              }
+            }
           })
           .catch(() => {
             if (active) setHubBuildings([]);
           });
       } else {
+        autoRestoredRef.current = false;
         setHubBuildings([]);
         setIsLiveMode(false);
         setLiveModeKind('none');
         setLiveBuilding(null);
+        setLiveMemberUnitSummary('');
+        setLiveError(null);
         sparkUnsubRef.current?.();
         sparkUnsubRef.current = null;
+        clearRegisteredSovereignConfigs();
         void disconnectAllSovereignTenants();
+        void disposeAllSovereignApps();
       }
     });
     return () => {
@@ -284,84 +389,106 @@ export const App: React.FC = () => {
       sparkUnsubRef.current?.();
       sparkUnsubRef.current = null;
     };
-  }, []);
-
-  // Strip sensitive invite query codes from browser URL while preserving subpath (works on GitHub Pages & custom domains)
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    if (initialQr.isJoin) {
-      try {
-        const cleanPath = window.location.pathname.replace(/\/join\/?$/, '/') || '/';
-        window.history.replaceState({}, document.title, cleanPath);
-      } catch {
-        // Ignore in restricted iframe histories
-      }
-    }
-  }, [initialQr.isJoin]);
+  }, [initialQr.isJoin, initialSovereign]);
 
   const refreshHubBuildings = async () => {
-    if (!hubUser) return;
+    const u = hubUserRef.current;
+    if (!u) return;
     try {
-      const links = await listUserHubBuildings(hubUser.uid);
+      const links = await listUserHubBuildings(u.uid);
       setHubBuildings(links);
     } catch {
       // Ignore transient refresh failure
     }
   };
 
-  const handleOpenLiveBuilding = async (link: HubBuildingLink) => {
+  const handleOpenLiveBuilding = async (
+    link: HubBuildingLink,
+    explicitUser?: HubUserProfile | null
+  ): Promise<{ ok: boolean; error?: string }> => {
+    const activeHubUser = explicitUser ?? hubUserRef.current;
     setLiveError(null);
+    setRevocationNotice(null);
     setLiveConnecting(true);
     sparkUnsubRef.current?.();
     sparkUnsubRef.current = null;
 
     try {
-      // Path A: Free Spark Live Workspace (zero Cloud Functions / zero billing card)
+      // Path A: Free Spark Live Workspace OR Per-Client Sovereign Firebase Project
       if (link.mode === 'spark-live') {
-        if (!hubUser) {
-          setLiveError('يجب تسجيل الدخول بحساب جوجل أولًا.');
-          return;
+        if (!activeHubUser) {
+          const msg = 'يجب تسجيل الدخول بحساب جوجل أولًا.';
+          setLiveError(msg);
+          return { ok: false, error: msg };
+        }
+        if (link.sovereignConfig) {
+          registerBuildingSovereignConfig(link.buildingId, link.sovereignConfig);
         }
         let routedOnce = false;
-        const unsub = await subscribeSparkWorkspace(link.buildingId, hubUser.uid, {
-          onBuildingUpdate: (bldgData, mappedRole) => {
-            setLiveBuilding(bldgData);
-            setActiveRole(mappedRole);
-            if (bldgData.units[0] && !bldgData.units.some((u) => u.id === selectedUnitId)) {
-              setSelectedUnitId(bldgData.units[0].id);
-            }
-            if (bldgData.people[0] && !bldgData.people.some((p) => p.id === selectedOwnerId)) {
-              setSelectedOwnerId(bldgData.people[0].id);
-            }
-            if (!routedOnce) {
-              routedOnce = true;
-              setIsLiveMode(true);
-              setLiveModeKind('spark-live');
-              setActiveScreen(
-                mappedRole === 'مالك وحدة' || mappedRole === 'مستأجر'
-                  ? 'resident-home'
-                  : 'dashboard'
-              );
-            }
+        const unsub = await subscribeSparkWorkspace(
+          link.buildingId,
+          activeHubUser.uid,
+          {
+            onBuildingUpdate: (bldgData, mappedRole, memberUnitSummary) => {
+              setLiveBuilding(bldgData);
+              setActiveRole(mappedRole);
+              if (memberUnitSummary !== undefined) {
+                setLiveMemberUnitSummary(memberUnitSummary);
+              }
+              if (bldgData.units[0] && !bldgData.units.some((u) => u.id === selectedUnitId)) {
+                setSelectedUnitId(bldgData.units[0].id);
+              }
+              if (bldgData.people[0] && !bldgData.people.some((p) => p.id === selectedOwnerId)) {
+                setSelectedOwnerId(bldgData.people[0].id);
+              }
+              if (!routedOnce) {
+                routedOnce = true;
+                try {
+                  localStorage.setItem(LAST_LIVE_BUILDING_KEY, link.buildingId);
+                } catch {
+                  // Ignore storage restrictions
+                }
+                clearPendingJoinPersistence();
+                setIsLiveMode(true);
+                setLiveModeKind('spark-live');
+                setActiveScreen(
+                  mappedRole === 'مالك وحدة' || mappedRole === 'مستأجر'
+                    ? 'resident-home'
+                    : 'dashboard'
+                );
+              }
+            },
+            onRevoked: (reason) => {
+              if (signingOutRef.current) return;
+              try {
+                localStorage.removeItem(LAST_LIVE_BUILDING_KEY);
+              } catch {
+                // Ignore
+              }
+              setIsLiveMode(false);
+              setLiveModeKind('none');
+              setLiveBuilding(null);
+              setLiveMemberUnitSummary('');
+              setActiveScreen('login');
+              setRevocationNotice(reason);
+            },
+            onError: (msg) => {
+              if (signingOutRef.current) return;
+              setLiveError(msg);
+            },
           },
-          onRevoked: (reason) => {
-            setIsLiveMode(false);
-            setLiveModeKind('none');
-            setLiveBuilding(null);
-            setActiveScreen('login');
-            setRevocationNotice(reason);
-          },
-          onError: (msg) => setLiveError(msg),
-        });
+          link.sovereignConfig
+        );
         sparkUnsubRef.current = unsub;
-        return;
+        return { ok: true };
       }
 
-      // Path B: Independent Sovereign Blaze Project per building
+      // Path B: Independent Sovereign Blaze Project per building (Cloud Functions)
       const details = await getHubBuildingDetails(link.buildingId);
       if (!details?.publicConfig) {
-        setLiveError('إعدادات ربط العمارة غير مكتملة بعد.');
-        return;
+        const msg = 'إعدادات ربط العمارة غير مكتملة بعد.';
+        setLiveError(msg);
+        return { ok: false, error: msg };
       }
       const platformToken = await getHubPlatformIdToken(false);
       const client = await connectToSovereignTenant({
@@ -369,9 +496,16 @@ export const App: React.FC = () => {
         publicConfig: details.publicConfig,
         hubPlatformIdToken: platformToken,
         onRevoked: () => {
+          if (signingOutRef.current) return;
+          try {
+            localStorage.removeItem(LAST_LIVE_BUILDING_KEY);
+          } catch {
+            // Ignore
+          }
           setIsLiveMode(false);
           setLiveModeKind('none');
           setLiveBuilding(null);
+          setLiveMemberUnitSummary('');
           setActiveScreen('login');
           setRevocationNotice(
             'تم إيقاف عضويتك في هذه العمارة وتم مسح بيانات الجلسة من الذاكرة وإنهاء الاتصال فورًا.'
@@ -391,6 +525,12 @@ export const App: React.FC = () => {
           }
           if (!routedOnce) {
             routedOnce = true;
+            try {
+              localStorage.setItem(LAST_LIVE_BUILDING_KEY, link.buildingId);
+            } catch {
+              // Ignore
+            }
+            clearPendingJoinPersistence();
             setIsLiveMode(true);
             setLiveModeKind('sovereign-blaze');
             setActiveScreen(
@@ -401,23 +541,43 @@ export const App: React.FC = () => {
           }
         },
       });
+      return { ok: true };
     } catch (err) {
-      setLiveError(err instanceof Error ? err.message : 'تعذر الاتصال الآمن بقاعدة بيانات العمارة.');
+      const msg = translateFirebaseError(err, 'تعذر الاتصال الآمن بقاعدة بيانات العمارة.');
+      setLiveError(msg);
+      return { ok: false, error: msg };
     } finally {
       setLiveConnecting(false);
     }
   };
 
+  // Section 0.4: Clean sign-out with zero spurious error banners
   const handleSignOutLive = async () => {
-    sparkUnsubRef.current?.();
-    sparkUnsubRef.current = null;
-    await disconnectAllSovereignTenants();
-    await signOutHub();
-    setIsLiveMode(false);
-    setLiveModeKind('none');
-    setLiveBuilding(null);
-    setJoinedDemoScope(null);
-    setActiveScreen('login');
+    signingOutRef.current = true;
+    try {
+      sparkUnsubRef.current?.();
+      sparkUnsubRef.current = null;
+      try {
+        localStorage.removeItem(LAST_LIVE_BUILDING_KEY);
+      } catch {
+        // Ignore
+      }
+      setLiveError(null);
+      setRevocationNotice(null);
+      setIsLiveMode(false);
+      setLiveModeKind('none');
+      setLiveBuilding(null);
+      setLiveMemberUnitSummary('');
+      setJoinedDemoScope(null);
+      clearRegisteredSovereignConfigs();
+      await disconnectAllSovereignTenants().catch(() => {});
+      await disposeAllSovereignApps().catch(() => {});
+      await signOutHub().catch(() => {});
+      setLiveError(null);
+      setActiveScreen('login');
+    } finally {
+      signingOutRef.current = false;
+    }
   };
 
   const activeBuilding =
@@ -425,8 +585,32 @@ export const App: React.FC = () => {
     buildings.find((b) => b.id === activeBuildingId) ||
     buildings[0];
 
+  // Section 3.8: Sync active display currency globally for formatEgp across all screens
+  setActiveDisplayCurrency(activeBuilding.currency);
+  useEffect(() => {
+    setActiveDisplayCurrency(activeBuilding.currency);
+  }, [activeBuilding.currency]);
+
   const isSovereignLive = isLiveMode && liveModeKind === 'sovereign-blaze' && Boolean(liveBuilding);
   const isSparkLive = isLiveMode && liveModeKind === 'spark-live' && Boolean(liveBuilding);
+
+  // Section 1: Encode delivery code for active sovereign building so QR invite links include ?cfg=MKC-...
+  const activeSovereignDeliveryCode = useMemo(() => {
+    if (!isLiveMode || !liveBuilding) return undefined;
+    const cfg = getBuildingSovereignConfig(liveBuilding.id);
+    if (!cfg) return undefined;
+    return encodeSovereignDeliveryCode({
+      v: 1,
+      mode: liveModeKind === 'sovereign-blaze' ? 'sovereign-blaze' : 'spark-live',
+      projectId: cfg.projectId,
+      apiKey: cfg.apiKey,
+      authDomain: cfg.authDomain,
+      appId: cfg.appId,
+      storageBucket: cfg.storageBucket,
+      firestoreDatabaseId: cfg.firestoreDatabaseId,
+      buildingName: liveBuilding.name,
+    });
+  }, [isLiveMode, liveBuilding, liveModeKind]);
 
   // A1/A2/A3/A4: Derive strict actor UID, scoped owner, and allowed units per role
   const currentActorUid = hubUser?.uid ?? `demo-${activeRole}`;
@@ -436,6 +620,7 @@ export const App: React.FC = () => {
     allowedUnitIds: string[] | undefined;
   }>(() => {
     const emailLower = hubUser?.email?.trim().toLowerCase() ?? '';
+    const unitSummaryLower = liveMemberUnitSummary.trim().toLowerCase();
     const scopeMatchesBuilding =
       joinedDemoScope && joinedDemoScope.buildingId === activeBuilding.id
         ? joinedDemoScope
@@ -446,6 +631,13 @@ export const App: React.FC = () => {
       if (scopeMatchesBuilding?.unitId) {
         tenantUnit = activeBuilding.units.find((u) => u.id === scopeMatchesBuilding.unitId);
       }
+      if (!tenantUnit && isLiveMode && unitSummaryLower) {
+        tenantUnit = activeBuilding.units.find(
+          (u) =>
+            u.code.trim().toLowerCase() === unitSummaryLower ||
+            u.id.trim().toLowerCase() === unitSummaryLower
+        );
+      }
       if (!tenantUnit && emailLower) {
         const personByEmail = activeBuilding.people.find(
           (p) => p.email?.trim().toLowerCase() === emailLower
@@ -454,7 +646,8 @@ export const App: React.FC = () => {
           tenantUnit = activeBuilding.units.find((u) => u.tenantId === personByEmail.id);
         }
       }
-      if (!tenantUnit) {
+      // Security: Never fall back to another resident's unit in Live Mode
+      if (!tenantUnit && !isLiveMode) {
         tenantUnit =
           activeBuilding.units.find((u) => u.status === 'مؤجرة' || Boolean(u.tenantId)) ??
           activeBuilding.units[0];
@@ -467,8 +660,22 @@ export const App: React.FC = () => {
 
     if (activeRole === 'مالك وحدة') {
       let ownerId: string | undefined = scopeMatchesBuilding?.ownerId;
-      if (!ownerId && scopeMatchesBuilding?.unitId) {
-        ownerId = activeBuilding.units.find((u) => u.id === scopeMatchesBuilding.unitId)?.ownerId;
+      let directUnitId: string | undefined = scopeMatchesBuilding?.unitId;
+      if (!directUnitId && isLiveMode && unitSummaryLower) {
+        const matchedUnit = activeBuilding.units.find(
+          (u) =>
+            u.code.trim().toLowerCase() === unitSummaryLower ||
+            u.id.trim().toLowerCase() === unitSummaryLower
+        );
+        if (matchedUnit) {
+          directUnitId = matchedUnit.id;
+          if (!ownerId && matchedUnit.ownerId) {
+            ownerId = matchedUnit.ownerId;
+          }
+        }
+      }
+      if (!ownerId && directUnitId) {
+        ownerId = activeBuilding.units.find((u) => u.id === directUnitId)?.ownerId;
       }
       if (!ownerId && emailLower) {
         const personByEmail = activeBuilding.people.find(
@@ -476,22 +683,29 @@ export const App: React.FC = () => {
         );
         if (personByEmail) ownerId = personByEmail.id;
       }
-      if (!ownerId) {
+      // Security: Never fall back to another owner's units in Live Mode
+      if (!ownerId && !directUnitId && !isLiveMode) {
         ownerId =
           activeBuilding.units.find((u) => Boolean(u.ownerId))?.ownerId ??
           activeBuilding.people[0]?.id;
       }
-      const ownedUnits = ownerId
-        ? activeBuilding.units.filter((u) => u.ownerId === ownerId).map((u) => u.id)
-        : [];
+      const ownedSet = new Set<string>();
+      if (ownerId) {
+        for (const u of activeBuilding.units) {
+          if (u.ownerId === ownerId) ownedSet.add(u.id);
+        }
+      }
+      if (directUnitId) {
+        ownedSet.add(directUnitId);
+      }
       return {
         scopedOwnerId: ownerId,
-        allowedUnitIds: ownedUnits,
+        allowedUnitIds: Array.from(ownedSet),
       };
     }
 
     return { scopedOwnerId: undefined, allowedUnitIds: undefined };
-  }, [activeBuilding, activeRole, hubUser?.email, joinedDemoScope]);
+  }, [activeBuilding, activeRole, hubUser?.email, isLiveMode, joinedDemoScope, liveMemberUnitSummary]);
 
   // A1/A2/A3: Enforce screen-level RBAC route guard whenever screen or role changes
   useEffect(() => {
@@ -578,6 +792,7 @@ export const App: React.FC = () => {
     address: string;
     associationName: string;
     totalFloors: number;
+    currency?: CurrencyCode;
   }) => {
     const today = getTodayIsoDate();
     const year = today.slice(0, 4);
@@ -591,7 +806,7 @@ export const App: React.FC = () => {
       associationName: payload.associationName.trim(),
       totalFloors: payload.totalFloors,
       builtYear: Number(year) || 2026,
-      currency: 'EGP',
+      currency: payload.currency ?? 'EGP',
       defaultAllocationMethod: 'equal',
       receiptPrefix: `B${buildings.length + 1}`,
       receiptSeqPad: 4,
@@ -770,16 +985,23 @@ export const App: React.FC = () => {
     replaceActiveBuilding(next, sections, true);
   };
 
-  const handleAddUnit = (unit: Omit<Unit, 'id'>): ActionOutcome => {
-    const res = addUnitToBuilding(activeBuilding, unit);
+  const handleAddUnit = (
+    unit: Omit<Unit, 'id'>,
+    options?: { autoRebalanceTo100?: boolean }
+  ): ActionOutcome => {
+    const res = addUnitToBuilding(activeBuilding, unit, options);
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
     replaceActiveBuilding(res.building, ['units']);
     return { ok: true };
   };
 
-  const handleUpdateUnit = (unit: Unit, reason?: string): ActionOutcome => {
+  const handleUpdateUnit = (
+    unit: Unit,
+    reason?: string,
+    options?: { autoRebalanceTo100?: boolean }
+  ): ActionOutcome => {
     const prevUnit = activeBuilding.units.find((u) => u.id === unit.id);
-    const res = updateUnitInBuilding(activeBuilding, unit);
+    const res = updateUnitInBuilding(activeBuilding, unit, options);
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
     let nextBuilding = res.building;
     const sections: LedgerSectionId[] = ['units'];
@@ -1138,7 +1360,7 @@ export const App: React.FC = () => {
         idempotencyKey: createIdempotencyKey('pay_app'),
         postingDate: getTodayIsoDate(),
       });
-      return { ok: true };
+      return { ok: true, stage: 'final_approved' };
     }
     const res = approvePaymentSubmission(activeBuilding, {
       submissionId,
@@ -1150,11 +1372,58 @@ export const App: React.FC = () => {
       approverOwnerId: scopedOwnerId,
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
-    replaceActiveBuilding(res.building, ['payments', 'expenses'], true);
-    if (isSparkLive && liveBuilding) {
-      void sparkUpdateSubmissionStatus(liveBuilding.id, submissionId, 'معتمد');
+
+    const updatedSub = res.building.paymentSubmissions.find((s) => s.id === submissionId);
+    const isFirstStepOnly = updatedSub?.status === 'بانتظار الاعتماد الثاني';
+
+    replaceActiveBuilding(
+      res.building,
+      isFirstStepOnly ? ['expenses'] : ['payments', 'expenses'],
+      !isFirstStepOnly
+    );
+
+    if (isSparkLive && liveBuilding && updatedSub) {
+      if (isFirstStepOnly) {
+        void sparkUpdateSubmissionStatus(
+          liveBuilding.id,
+          submissionId,
+          'بانتظار الاعتماد الثاني',
+          undefined,
+          {
+            firstApprovedByUid: updatedSub.firstApprovedByUid,
+            firstApprovedByRole: updatedSub.firstApprovedByRole,
+            firstApprovedByName: updatedSub.firstApprovedByName,
+            firstApprovedAt: updatedSub.firstApprovedAt,
+          }
+        );
+      } else {
+        void sparkUpdateSubmissionStatus(
+          liveBuilding.id,
+          submissionId,
+          'معتمد',
+          undefined,
+          {
+            secondApprovedByUid: updatedSub.secondApprovedByUid,
+            secondApprovedByRole: updatedSub.secondApprovedByRole,
+            secondApprovedByName: updatedSub.secondApprovedByName,
+            secondApprovedAt: updatedSub.secondApprovedAt,
+          }
+        );
+      }
     }
-    return { ok: true };
+
+    return isFirstStepOnly
+      ? {
+          ok: true,
+          stage: 'first_approved',
+          message:
+            'تم تسجيل الاعتماد الأول (خطوة 1 من 2) وفق سياسة الرقابة المزدوجة. بانتظار الاعتماد النهائي من المسؤول المالي الآخر لإصدار الإيصال.',
+        }
+      : {
+          ok: true,
+          stage: 'final_approved',
+          message: 'تم اعتماد طلب السداد وإصدار الإيصال المتسلسل بنجاح.',
+        };
   };
 
   const handleRejectSubmissionDemo = (submissionId: string, reason: string) => {
@@ -2021,6 +2290,99 @@ export const App: React.FC = () => {
     }));
   };
 
+  const handleJoinSuccess = async ({
+    buildingId,
+    role,
+    unitCode,
+    inviteCode,
+    fullName,
+    isLive,
+    sparkLink,
+  }: {
+    buildingId: string;
+    role: DemoRole;
+    unitCode?: string;
+    inviteCode?: string;
+    fullName?: string;
+    isLive?: boolean;
+    sparkLink?: HubBuildingLink;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    if (isLive) {
+      void refreshHubBuildings();
+      if (sparkLink) {
+        const openRes = await handleOpenLiveBuilding(sparkLink);
+        if (openRes.ok) {
+          setPendingJoinCode('');
+          setPendingJoinBuildingId('');
+          setPendingSovereignPayload(null);
+          clearPendingJoinPersistence();
+        }
+        return openRes;
+      }
+      setPendingJoinCode('');
+      setPendingJoinBuildingId('');
+      setPendingSovereignPayload(null);
+      clearPendingJoinPersistence();
+      setActiveScreen('login');
+      return { ok: true };
+    }
+    // A5: Mark demo invite as consumed (single-use in state + sessionStorage) and bind session to invited unit/owner
+    const normalizedCode = inviteCode?.trim().toUpperCase();
+    if (normalizedCode) {
+      try {
+        const raw = sessionStorage.getItem('mk_bm_consumed_demo_invites');
+        const parsed = raw ? (JSON.parse(raw) as unknown) : [];
+        const nextList = Array.isArray(parsed)
+          ? Array.from(new Set([...parsed.map(String), normalizedCode]))
+          : [normalizedCode];
+        sessionStorage.setItem('mk_bm_consumed_demo_invites', JSON.stringify(nextList));
+      } catch {
+        // Ignore storage restrictions
+      }
+      const usedAt = getTodayIsoDate();
+      setBuildings((prev) =>
+        prev.map((b) =>
+          b.id === buildingId
+            ? {
+                ...b,
+                invitations: b.invitations.map((inv) =>
+                  inv.code.trim().toUpperCase() === normalizedCode
+                    ? {
+                        ...inv,
+                        status: 'مستخدمة',
+                        usedAt,
+                        usedByName: fullName?.trim() || inv.inviteeName,
+                      }
+                    : inv
+                ),
+              }
+            : b
+        )
+      );
+    }
+    const targetBldg = buildings.find((b) => b.id === buildingId);
+    const targetUnit = targetBldg?.units.find((u) => u.code === unitCode);
+    setActiveBuildingId(buildingId);
+    setActiveRole(role);
+    setJoinedDemoScope({
+      buildingId,
+      unitId: targetUnit?.id,
+      ownerId: targetUnit?.ownerId || undefined,
+      fullName: fullName?.trim() || undefined,
+    });
+    if (targetUnit) {
+      setSelectedUnitId(targetUnit.id);
+      if (targetUnit.ownerId) setSelectedOwnerId(targetUnit.ownerId);
+    }
+    setPendingJoinCode('');
+    setPendingJoinBuildingId('');
+    clearPendingJoinPersistence();
+    setActiveScreen(
+      role === 'مالك وحدة' || role === 'مستأجر' ? 'resident-home' : 'dashboard'
+    );
+    return { ok: true };
+  };
+
   if (activeScreen === 'login') {
     return (
       <AuthEntryScreen
@@ -2032,6 +2394,7 @@ export const App: React.FC = () => {
         revocationNotice={revocationNotice}
         onDismissRevocation={() => setRevocationNotice(null)}
         onOpenLiveBuilding={(link) => void handleOpenLiveBuilding(link)}
+        onSignOutLive={() => void handleSignOutLive()}
         demoBuildings={buildings}
         activeDemoBuildingId={activeBuilding.id}
         activeRole={activeRole}
@@ -2041,6 +2404,11 @@ export const App: React.FC = () => {
           setActiveRole(role);
         }}
         onEnterDemo={() => {
+          try {
+            localStorage.removeItem(LAST_LIVE_BUILDING_KEY);
+          } catch {
+            // Ignore
+          }
           setIsLiveMode(false);
           setActiveScreen(
             activeRole === 'مالك وحدة' || activeRole === 'مستأجر'
@@ -2055,6 +2423,40 @@ export const App: React.FC = () => {
         }}
         onOpenJoin={() => setActiveScreen('join-building')}
       />
+    );
+  }
+
+  // Section 0.1: Direct standalone Join page (NO Demo chrome / "برج النيل" sidebar when opening an invite URL)
+  if (activeScreen === 'join-building' && !isLiveMode) {
+    return (
+      <div className="min-h-screen bg-slate-50 p-4 sm:p-8 flex flex-col justify-center">
+        <Suspense
+          fallback={
+            <div className="p-8 text-center text-sm text-slate-500">
+              جارٍ تجهيز شاشة الانضمام...
+            </div>
+          }
+        >
+          <JoinBuildingScreen
+            buildings={buildings}
+            liveHubUser={hubUser}
+            initialBuildingId={pendingJoinBuildingId}
+            initialInviteCode={pendingJoinCode}
+            initialSovereignPayload={pendingSovereignPayload}
+            liveConnecting={liveConnecting}
+            liveError={liveError}
+            onJoinSuccess={handleJoinSuccess}
+            onNavigate={(screen) => {
+              if (screen === 'login') {
+                setPendingJoinCode('');
+                setPendingJoinBuildingId('');
+                clearPendingJoinPersistence();
+              }
+              setActiveScreen(screen);
+            }}
+          />
+        </Suspense>
+      </div>
     );
   }
 
@@ -2093,8 +2495,11 @@ export const App: React.FC = () => {
           <BuildingOnboardingWizardScreen
             liveHubUser={hubUser}
             existingBuildingNames={existingBuildingNames}
+            initialSovereignPayload={pendingSovereignPayload}
             onCreateBuildingLocal={handleAddBuildingDemo}
             onLiveBuildingConfirmed={(createdLink) => {
+              setPendingSovereignPayload(null);
+              clearPendingJoinPersistence();
               void refreshHubBuildings();
               if (createdLink) {
                 void handleOpenLiveBuilding(createdLink);
@@ -2110,81 +2515,18 @@ export const App: React.FC = () => {
             liveHubUser={hubUser}
             initialBuildingId={pendingJoinBuildingId}
             initialInviteCode={pendingJoinCode}
-            onJoinSuccess={({
-              buildingId,
-              role,
-              unitCode,
-              inviteCode,
-              fullName,
-              isLive,
-              sparkLink,
-            }) => {
-              if (isLive) {
+            initialSovereignPayload={pendingSovereignPayload}
+            liveConnecting={liveConnecting}
+            liveError={liveError}
+            onJoinSuccess={handleJoinSuccess}
+            onNavigate={(screen) => {
+              if (screen === 'login') {
                 setPendingJoinCode('');
                 setPendingJoinBuildingId('');
-                void refreshHubBuildings();
-                if (sparkLink) {
-                  void handleOpenLiveBuilding(sparkLink);
-                } else {
-                  setActiveScreen('login');
-                }
-                return;
+                clearPendingJoinPersistence();
               }
-              // A5: Mark demo invite as consumed (single-use in state + sessionStorage) and bind session to invited unit/owner
-              const normalizedCode = inviteCode?.trim().toUpperCase();
-              if (normalizedCode) {
-                try {
-                  const raw = sessionStorage.getItem('mk_bm_consumed_demo_invites');
-                  const parsed = raw ? (JSON.parse(raw) as unknown) : [];
-                  const nextList = Array.isArray(parsed)
-                    ? Array.from(new Set([...parsed.map(String), normalizedCode]))
-                    : [normalizedCode];
-                  sessionStorage.setItem('mk_bm_consumed_demo_invites', JSON.stringify(nextList));
-                } catch {
-                  // Ignore storage restrictions
-                }
-                const usedAt = getTodayIsoDate();
-                setBuildings((prev) =>
-                  prev.map((b) =>
-                    b.id === buildingId
-                      ? {
-                          ...b,
-                          invitations: b.invitations.map((inv) =>
-                            inv.code.trim().toUpperCase() === normalizedCode
-                              ? {
-                                  ...inv,
-                                  status: 'مستخدمة',
-                                  usedAt,
-                                  usedByName: fullName?.trim() || inv.inviteeName,
-                                }
-                              : inv
-                          ),
-                        }
-                      : b
-                  )
-                );
-              }
-              const targetBldg = buildings.find((b) => b.id === buildingId);
-              const targetUnit = targetBldg?.units.find((u) => u.code === unitCode);
-              setActiveBuildingId(buildingId);
-              setActiveRole(role);
-              setJoinedDemoScope({
-                buildingId,
-                unitId: targetUnit?.id,
-                ownerId: targetUnit?.ownerId || undefined,
-                fullName: fullName?.trim() || undefined,
-              });
-              if (targetUnit) {
-                setSelectedUnitId(targetUnit.id);
-                if (targetUnit.ownerId) setSelectedOwnerId(targetUnit.ownerId);
-              }
-              setPendingJoinCode('');
-              setPendingJoinBuildingId('');
-              setActiveScreen(
-                role === 'مالك وحدة' || role === 'مستأجر' ? 'resident-home' : 'dashboard'
-              );
+              setActiveScreen(screen);
             }}
-            onNavigate={setActiveScreen}
           />
         )}
 
@@ -2363,6 +2705,7 @@ export const App: React.FC = () => {
             building={activeBuilding}
             activeRole={activeRole}
             isLiveMode={isLiveMode}
+            sovereignDeliveryCode={activeSovereignDeliveryCode}
             onAddInvitation={handleAddInvitation}
             onDeleteInvitation={handleDeleteInvitation}
           />

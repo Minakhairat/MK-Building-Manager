@@ -287,7 +287,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
 
   const handleProceedToStep3 = async () => {
     setWizardError(null);
-    if (mode === 'spark-live') {
+    if (mode === 'spark-live' || mode === 'client-sovereign') {
       await handleInstantSparkCreate();
       return;
     }
@@ -312,7 +312,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
       setConfirmedProjectId(sanitizedSlug);
       setStep(3);
     } catch (err) {
-      setWizardError(err instanceof Error ? err.message : 'تعذر الاتصال بالمنصة.');
+      setWizardError(translateFirebaseError(err, 'تعذر الاتصال بالمنصة.'));
     } finally {
       setWizardBusy(false);
     }
@@ -335,7 +335,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
         onLiveBuildingConfirmed?.();
         setStep(4);
       } catch (err) {
-        setWizardError(err instanceof Error ? err.message : 'تعذر تأكيد ربط العمارة.');
+        setWizardError(translateFirebaseError(err, 'تعذر تأكيد ربط العمارة.'));
       } finally {
         setWizardBusy(false);
       }
@@ -1012,6 +1012,9 @@ export const JoinBuildingScreen: React.FC<{
   liveHubUser?: HubUserProfile | null;
   initialBuildingId?: string;
   initialInviteCode?: string;
+  initialSovereignPayload?: SovereignDeliveryPayload | null;
+  liveConnecting?: boolean;
+  liveError?: string | null;
   onJoinSuccess: (params: {
     buildingId: string;
     role: DemoRole;
@@ -1020,13 +1023,16 @@ export const JoinBuildingScreen: React.FC<{
     fullName?: string;
     isLive?: boolean;
     sparkLink?: HubBuildingLink;
-  }) => void;
+  }) => Promise<{ ok: boolean; error?: string }> | void;
   onNavigate: (screen: ScreenId) => void;
 }> = ({
   buildings,
   liveHubUser,
   initialBuildingId = '',
   initialInviteCode = '',
+  initialSovereignPayload = null,
+  liveConnecting = false,
+  liveError = null,
   onJoinSuccess,
   onNavigate,
 }) => {
@@ -1036,7 +1042,24 @@ export const JoinBuildingScreen: React.FC<{
   const [busy, setBusy] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<{ fullName?: string; inviteCode?: string }>({});
+  const [livePreview, setLivePreview] = useState<SparkInvitePreview | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+
+  const effectiveSovereignConfig = useMemo<SovereignFirebaseConfig | null>(() => {
+    if (!initialSovereignPayload) return null;
+    return {
+      apiKey: initialSovereignPayload.apiKey,
+      authDomain: initialSovereignPayload.authDomain,
+      projectId: initialSovereignPayload.projectId,
+      appId: initialSovereignPayload.appId,
+      storageBucket: initialSovereignPayload.storageBucket,
+      firestoreDatabaseId: initialSovereignPayload.firestoreDatabaseId,
+      region: initialSovereignPayload.region,
+    };
+  }, [initialSovereignPayload]);
 
   useEffect(() => {
     if (initialInviteCode) setInviteCode(initialInviteCode);
@@ -1081,7 +1104,62 @@ export const JoinBuildingScreen: React.FC<{
     [allInvites]
   );
 
-  const isLiveBuildingTarget = /^BLD-[A-Z0-9]+$/.test(buildingIdInput.trim().toUpperCase());
+  const normalizedBuildingId = buildingIdInput.trim().toUpperCase();
+  const normalizedInviteCode = inviteCode.trim().toUpperCase();
+  const isLiveBuildingTarget = /^BLD-[A-Z0-9_-]+$/.test(normalizedBuildingId);
+
+  // Section 0.1: Automatically preview live invite details (building name, unit, role, validity)
+  useEffect(() => {
+    if (!liveHubUser || !isLiveBuildingTarget || normalizedInviteCode.length < 4) {
+      setLivePreview(null);
+      setPreviewError(null);
+      setPreviewLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    const timer = setTimeout(() => {
+      void sparkPreviewInvite({
+        buildingId: normalizedBuildingId,
+        inviteCode: normalizedInviteCode,
+        sovereignConfig: effectiveSovereignConfig,
+      }).then((res) => {
+        if (cancelled) return;
+        setPreviewLoading(false);
+        if (res.ok) {
+          setLivePreview(res.preview);
+          setPreviewError(null);
+          if (res.preview.inviteeName && !fullName.trim()) {
+            setFullName(res.preview.inviteeName);
+          }
+        } else {
+          setLivePreview(null);
+          setPreviewError(res.error);
+        }
+      });
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [liveHubUser, isLiveBuildingTarget, normalizedBuildingId, normalizedInviteCode, effectiveSovereignConfig]);
+
+  // Local preview for Demo invites (when not targeting a live BLD-... building)
+  const demoPreview = useMemo(() => {
+    if (isLiveBuildingTarget || !normalizedInviteCode) return null;
+    const found = allInvites.find((item) => item.invite.code.toUpperCase() === normalizedInviteCode);
+    if (!found) return null;
+    const used = found.invite.status === 'مستخدمة' || isConsumedInSession(normalizedInviteCode);
+    const expired = Boolean(found.invite.expiresAt && found.invite.expiresAt < getTodayIsoDate());
+    return {
+      buildingName: found.buildingName,
+      unitCode: found.invite.unitCode,
+      roleLabel: found.invite.role,
+      expiresAt: found.invite.expiresAt,
+      status: used ? ('used' as const) : expired ? ('expired' as const) : ('active' as const),
+    };
+  }, [allInvites, isLiveBuildingTarget, normalizedInviteCode]);
 
   const handleSignInForJoin = async () => {
     setError(null);
@@ -1089,7 +1167,7 @@ export const JoinBuildingScreen: React.FC<{
     try {
       await signInWithHubGoogle();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'تعذر تسجيل الدخول بحساب جوجل.');
+      setError(translateFirebaseAuthError(err));
     } finally {
       setSigningIn(false);
     }
@@ -1098,6 +1176,7 @@ export const JoinBuildingScreen: React.FC<{
   const handleJoin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
+    setSuccessMessage(null);
     const errs: { fullName?: string; inviteCode?: string } = {};
     const cleanedName = fullName.trim();
     const cleaned = inviteCode.trim().toUpperCase();
@@ -1115,11 +1194,11 @@ export const JoinBuildingScreen: React.FC<{
       return;
     }
 
-    // Live Join (Free Spark Workspace first, then Sovereign Blaze fallback) when signed in with BLD-... ID
-    if (liveHubUser && /^BLD-[A-Z0-9]+$/.test(buildingIdInput.trim().toUpperCase())) {
+    // Live Join (Free Spark Workspace or Per-Client Sovereign Project, then Blaze fallback)
+    if (liveHubUser && isLiveBuildingTarget) {
       setBusy(true);
       try {
-        const targetId = buildingIdInput.trim().toUpperCase();
+        const targetId = normalizedBuildingId;
         const sparkRes = await sparkRedeemInvite({
           buildingId: targetId,
           inviteCode: cleaned,
@@ -1127,43 +1206,71 @@ export const JoinBuildingScreen: React.FC<{
             ...liveHubUser,
             displayName: cleanedName || liveHubUser.displayName,
           },
+          sovereignConfig: effectiveSovereignConfig,
         });
         if (sparkRes.ok) {
-          onJoinSuccess({
+          setSuccessMessage(
+            sparkRes.alreadyMember
+              ? `أنت عضو نشط بالفعل في «${sparkRes.buildingName}» (${sparkRes.role}) — جارٍ فتح لوحة العمارة...`
+              : `تم تفعيل الدعوة والانضمام إلى «${sparkRes.buildingName}» (وحدة ${sparkRes.unitCode} · ${sparkRes.role}) بنجاح! جارٍ فتح العمارة...`
+          );
+          const openRes = await onJoinSuccess({
             buildingId: targetId,
             role: sparkRes.role,
+            unitCode: sparkRes.unitCode,
             inviteCode: cleaned,
             fullName: cleanedName,
             isLive: true,
             sparkLink: sparkRes.link,
           });
+          if (openRes && !openRes.ok) {
+            setSuccessMessage(null);
+            setError(
+              openRes.error ??
+                'تم تسجيل عضويتك بنجاح، لكن تعذر فتح العمارة تلقائياً. ارجع للشاشة الرئيسية واضغط على اسم العمارة.'
+            );
+          }
           return;
         }
 
         // Fallback to Sovereign Blaze Cloud Function flow if not a Spark workspace
-        if (/^BLD-[A-F0-9]{12}$/.test(targetId)) {
-          const resolved = await resolveBuildingForJoinLive(targetId);
-          const token = await getHubPlatformIdToken(false);
-          const res = await liveRedeemInviteOnTenant({
-            publicConfig: resolved.publicConfig,
-            hubPlatformIdToken: token,
-            fullName: cleanedName || liveHubUser.displayName,
-            inviteCode: cleaned,
-          });
-          if (res.ok && res.data) {
-            onJoinSuccess({
-              buildingId: resolved.buildingId,
-              role: mapBackendRoleToUiRole(res.data.role),
+        if (!effectiveSovereignConfig && /^BLD-[A-F0-9]{12}$/.test(targetId)) {
+          try {
+            const resolved = await resolveBuildingForJoinLive(targetId);
+            const token = await getHubPlatformIdToken(false);
+            const res = await liveRedeemInviteOnTenant({
+              publicConfig: resolved.publicConfig,
+              hubPlatformIdToken: token,
+              fullName: cleanedName || liveHubUser.displayName,
               inviteCode: cleaned,
-              fullName: cleanedName,
-              isLive: true,
             });
-            return;
+            if (res.ok && res.data) {
+              setSuccessMessage('تم تفعيل الدعوة بنجاح! جارٍ فتح العمارة...');
+              const openRes = await onJoinSuccess({
+                buildingId: resolved.buildingId,
+                role: mapBackendRoleToUiRole(res.data.role),
+                inviteCode: cleaned,
+                fullName: cleanedName,
+                isLive: true,
+              });
+              if (openRes && !openRes.ok) {
+                setSuccessMessage(null);
+                setError(openRes.error ?? 'تعذر فتح العمارة بعد الانضمام.');
+              }
+              return;
+            }
+          } catch {
+            // Fall through to Spark error message below
           }
         }
         setError(sparkRes.error);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'تعذر الاتصال بالعمارة.');
+        setError(
+          translateFirebaseError(
+            err,
+            'تعذر الاتصال بالعمارة لتفعيل الدعوة. تأكد من الاتصال بالإنترنت ومن صحة رقم العمارة والكود.'
+          )
+        );
       } finally {
         setBusy(false);
       }
@@ -1173,7 +1280,7 @@ export const JoinBuildingScreen: React.FC<{
     // A5: Enforce strict single-use & expiry validation in Demo mode too
     const found = allInvites.find((item) => item.invite.code.toUpperCase() === cleaned);
     if (!found) {
-      setError('كود الدعوة غير صحيح. تأكد من الكود أو اختر دعوة نشطة من الأمثلة أدناه.');
+      setError('كود الدعوة غير صحيح. تأكد من رقم العمارة والكود ثم أعد المحاولة.');
       return;
     }
     if (found.invite.status === 'مستخدمة' || isConsumedInSession(cleaned)) {
@@ -1192,7 +1299,8 @@ export const JoinBuildingScreen: React.FC<{
           ? 'عضو مجلس إدارة'
           : 'مالك وحدة';
 
-    onJoinSuccess({
+    setSuccessMessage(`تم التحقق من الدعوة — جارٍ فتح ${found.buildingName}...`);
+    await onJoinSuccess({
       buildingId: found.buildingId,
       role: mappedRole,
       unitCode: found.invite.unitCode,
@@ -1202,15 +1310,25 @@ export const JoinBuildingScreen: React.FC<{
     });
   };
 
+  const displayedError = error ?? liveError;
+  const inviteBlocked =
+    (livePreview && !livePreview.alreadyMember && livePreview.status !== 'active') ||
+    (demoPreview && demoPreview.status !== 'active');
+
   return (
-    <div className="max-w-xl mx-auto space-y-6 pb-8">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-slate-900">
-          الانضمام إلى عمارة بكود الدعوة أو QR
-        </h1>
-        <p className="text-sm text-slate-600 mt-1">
-          أدخل كود الدعوة الذي أرسله لك رئيس اتحاد الملاك لتدخل مباشرة إلى حساب شقتك وتتابع كشف الحساب والإيصالات. كل كود صالح لاستخدام واحد فقط.
-        </p>
+    <div className="max-w-xl w-full mx-auto space-y-5 pb-8">
+      <div className="flex items-start gap-3">
+        <div className="w-11 h-11 rounded-xl bg-teal-700 text-white flex items-center justify-center shrink-0">
+          <Building2 className="w-5 h-5" />
+        </div>
+        <div>
+          <h1 className="font-display text-2xl font-bold text-slate-900">
+            الانضمام إلى العمارة
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">
+            أدخل اسمك وأكّد الانضمام لتصل مباشرة إلى حساب وحدتك وكشف الحساب والإيصالات. كل كود دعوة صالح لاستخدام واحد فقط.
+          </p>
+        </div>
       </div>
 
       <form
@@ -1218,47 +1336,120 @@ export const JoinBuildingScreen: React.FC<{
         noValidate
         className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 space-y-4"
       >
-        {error && (
-          <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-800">
-            {error}
+        {successMessage && (
+          <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-xl text-xs font-medium text-emerald-900 flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+            <span>{successMessage}</span>
           </div>
         )}
 
-        {initialInviteCode && (
-          <div className="p-3 bg-teal-50 border border-teal-200 rounded-lg text-xs text-teal-900 flex items-center gap-2">
+        {displayedError && (
+          <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs font-medium text-rose-800">
+            {displayedError}
+          </div>
+        )}
+
+        {initialInviteCode && !livePreview && !previewError && (
+          <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl text-xs text-teal-900 flex items-center gap-2">
             <QrCode className="w-4 h-4 text-teal-700 shrink-0" />
             <span>
-              تمت قراءة رابط الدعوة (QR) تلقائياً — أدخل اسمك الكامل واضغط «تأكيد الانضمام للعمارة».
+              تمت قراءة رابط الدعوة تلقائياً
+              {initialSovereignPayload?.buildingName
+                ? ` لعمارة «${initialSovereignPayload.buildingName}» (قاعدة بيانات مستقلة)`
+                : ''}
+              {!liveHubUser && isLiveBuildingTarget
+                ? ' — سجّل الدخول بحساب جوجل لعرض تفاصيل الوحدة وإتمام الانضمام.'
+                : ' — أدخل اسمك الكامل واضغط «انضمام إلى العمارة».'}
             </span>
           </div>
         )}
 
         {!liveHubUser && isLiveBuildingTarget && (
-          <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl space-y-2.5">
-            <div className="text-xs font-semibold text-amber-900">
-              هذه دعوة لعمارة حقيقية — سجّل الدخول بحساب جوجل لإتمام تفعيل الدعوة:
+          <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl space-y-3">
+            <div className="text-xs font-semibold text-amber-950 leading-relaxed">
+              لإتمام الانضمام إلى هذه العمارة الحقيقية وربط حسابك بوحدتك، يرجى تسجيل الدخول بحساب جوجل أولاً:
             </div>
             <button
               type="button"
               disabled={signingIn}
               onClick={() => void handleSignInForJoin()}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 disabled:opacity-50"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800 disabled:opacity-50"
             >
               <LogIn className="w-4 h-4" />
-              <span>{signingIn ? 'جارٍ تسجيل الدخول...' : 'تسجيل الدخول بحساب جوجل'}</span>
+              <span>{signingIn ? 'جارٍ تسجيل الدخول...' : 'تسجيل الدخول بحساب جوجل للمتابعة'}</span>
             </button>
           </div>
         )}
 
+        {/* Section 0.1: Direct Invite Preview Card (Building Name + Unit + Role + Validity) */}
+        {previewLoading && (
+          <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 flex items-center gap-2">
+            <RefreshCw className="w-3.5 h-3.5 animate-spin text-teal-700 shrink-0" />
+            <span>جارٍ التحقق من تفاصيل الدعوة واسم العمارة والوحدة...</span>
+          </div>
+        )}
+
+        {previewError && !displayedError && (
+          <div className="p-3.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900">
+            {previewError}
+          </div>
+        )}
+
+        {(livePreview || demoPreview) && (() => {
+          const info = livePreview ?? demoPreview!;
+          const isAlready = Boolean(livePreview?.alreadyMember);
+          const statusLabel = isAlready
+            ? 'أنت عضو نشط بالفعل'
+            : info.status === 'active'
+              ? 'دعوة نشطة وصالحة'
+              : info.status === 'used'
+                ? 'تم استخدام هذا الكود مسبقاً'
+                : 'انتهت صلاحية هذا الكود';
+          const statusTone = isAlready
+            ? 'text-teal-800 bg-teal-50 border-teal-200'
+            : info.status === 'active'
+              ? 'text-emerald-900 bg-emerald-50 border-emerald-200'
+              : 'text-rose-900 bg-rose-50 border-rose-200';
+          return (
+            <div className={`p-4 border rounded-xl space-y-2.5 ${statusTone}`}>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold">{statusLabel}</span>
+                {info.expiresAt && (
+                  <span className="text-[11px] font-mono-num opacity-80">
+                    صالح حتى {info.expiresAt}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1 text-xs">
+                <div className="bg-white/75 rounded-lg p-2.5 border border-black/5">
+                  <div className="text-[11px] text-slate-500">العمارة</div>
+                  <div className="font-bold text-slate-900 mt-0.5 truncate">{info.buildingName}</div>
+                </div>
+                <div className="bg-white/75 rounded-lg p-2.5 border border-black/5">
+                  <div className="text-[11px] text-slate-500">الوحدة</div>
+                  <div className="font-bold font-mono-num text-slate-900 mt-0.5">{info.unitCode}</div>
+                </div>
+                <div className="bg-white/75 rounded-lg p-2.5 border border-black/5">
+                  <div className="text-[11px] text-slate-500">الصفة</div>
+                  <div className="font-bold text-slate-900 mt-0.5">{info.roleLabel}</div>
+                </div>
+              </div>
+            </div>
+          );
+        })()}
+
         {(liveHubUser || buildingIdInput.trim().length > 0) && (
           <label className="block space-y-1">
-            <span className="text-xs font-medium text-slate-700">معرّف العمارة (يُملأ تلقائيًا من رابط QR)</span>
+            <span className="text-xs font-medium text-slate-700">معرّف العمارة</span>
             <input
               type="text"
               dir="ltr"
               value={buildingIdInput}
-              onChange={(e) => setBuildingIdInput(e.target.value)}
-              placeholder="BLD-XXXXXXXXXXXX"
+              onChange={(e) => {
+                setBuildingIdInput(e.target.value);
+                setError(null);
+              }}
+              placeholder="BLD-XXXXXXXX"
               className="w-full px-3.5 py-2.5 border border-slate-200 rounded-lg font-mono-num text-sm uppercase"
             />
           </label>
@@ -1293,9 +1484,10 @@ export const JoinBuildingScreen: React.FC<{
               value={inviteCode}
               onChange={(e) => {
                 setInviteCode(e.target.value);
+                setError(null);
                 if (fieldErrors.inviteCode) setFieldErrors((p) => ({ ...p, inviteCode: undefined }));
               }}
-              placeholder="MK-DEMO-2026-XXXX"
+              placeholder="MK-2026-XXXXXX"
               className={`w-full pr-10 pl-3.5 py-2.5 border rounded-lg font-mono-num text-sm uppercase ${
                 fieldErrors.inviteCode ? 'border-rose-400 bg-rose-50/30' : 'border-slate-200'
               }`}
@@ -1312,23 +1504,30 @@ export const JoinBuildingScreen: React.FC<{
             onClick={() => onNavigate('login')}
             className="px-4 py-2.5 border border-slate-200 rounded-lg text-sm text-slate-700 hover:bg-slate-50"
           >
-            رجوع
+            العودة لشاشة الدخول
           </button>
           <button
             type="submit"
-            disabled={busy}
+            disabled={busy || liveConnecting || Boolean(inviteBlocked)}
             className="inline-flex items-center gap-2 px-5 py-2.5 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800 disabled:opacity-40"
           >
-            <span>{busy ? 'جارٍ تفعيل الدعوة...' : 'تأكيد الانضمام للعمارة'}</span>
+            <span>
+              {busy || liveConnecting
+                ? 'جارٍ تفعيل الدعوة وفتح العمارة...'
+                : livePreview?.alreadyMember
+                  ? 'فتح العمارة الآن'
+                  : 'انضمام إلى العمارة'}
+            </span>
             <ArrowLeft className="w-4 h-4" />
           </button>
         </div>
       </form>
 
-      {sampleInvites.length > 0 && (
+      {/* Only show demo sample codes when NOT opening a real live building invite */}
+      {!isLiveBuildingTarget && !initialInviteCode && sampleInvites.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-2xl p-5 space-y-3">
           <div className="text-xs font-semibold text-slate-700">
-            أكواد دعوات نشطة جاهزة للتجربة السريعة:
+            أكواد دعوات تجريبية للمعاينة فقط:
           </div>
           <div className="divide-y divide-slate-100">
             {sampleInvites.slice(0, 4).map((item) => (
