@@ -286,14 +286,33 @@ export const BuildingOnboardingWizardScreen: React.FC<{
   const handleInstantSparkCreate = async (sovereignOverride?: SovereignFirebaseConfig | null) => {
     setWizardError(null);
     if (mode === 'client-sovereign') {
-      if (!sovereignOverride && !parsedSovereign) {
+      if (!sovereignOverride) {
         const decoded = decodeSovereignInput(sovereignInput);
         if (!decoded.ok) {
+          setParsedSovereign(null);
           setSovereignInputError(decoded.error);
           setWizardError(decoded.error);
           return;
         }
         setParsedSovereign(decoded.payload);
+        // Enforce all 5 pre-flight checks BEFORE proceeding to login/creation
+        if (!preflightReport || !preflightReport.ok) {
+          setSovereignChecking(true);
+          try {
+            const report = await runSovereignPreFlightChecks(sovereignInput);
+            setPreflightReport(report);
+            if (!report.ok) {
+              const errMsg =
+                report.error ??
+                'تعذر اجتياز فحص جاهزية المشروع (الخطوات الخمس). راجع الخطوات المعلّمة بالأحمر أعلاه قبل المتابعة.';
+              setSovereignInputError(errMsg);
+              setWizardError(errMsg);
+              return;
+            }
+          } finally {
+            setSovereignChecking(false);
+          }
+        }
       }
       if (!liveHubUser) {
         setWizardError(
@@ -443,6 +462,16 @@ export const BuildingOnboardingWizardScreen: React.FC<{
           تبدأ العمارة الجديدة فارغة تماماً (0 وحدات ورصيد 0 {getCurrencySymbol(currency)}) دون تحميل أي وحدة أي مبالغ إلا بعد إصدار مطالبة رسمية منك.
         </p>
       </div>
+
+      {initialSovereignError && sovereignInputError && (
+        <div className="p-4 bg-rose-50 border border-rose-300 rounded-xl text-xs text-rose-950 flex items-start gap-2.5">
+          <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <div className="font-bold">رابط أو كود إعدادات المشروع غير صالح — تم إيقاف المتابعة قبل الدخول</div>
+            <div className="leading-relaxed">{sovereignInputError}</div>
+          </div>
+        </div>
+      )}
 
       {/* Stepper Indicator — 2 steps for instant/client-sovereign, 4 steps for Cloud Shell Blaze */}
       {mode === 'spark-live' || mode === 'client-sovereign' ? (
@@ -1529,7 +1558,7 @@ export const JoinBuildingScreen: React.FC<{
           </div>
         )}
 
-        {!liveHubUser && isLiveBuildingTarget && (
+        {!liveHubUser && isLiveBuildingTarget && !initialSovereignError && (
           <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl space-y-3">
             <div className="text-xs font-semibold text-amber-950 leading-relaxed">
               لإتمام الانضمام إلى هذه العمارة الحقيقية وربط حسابك بوحدتك، يرجى تسجيل الدخول بحساب جوجل أولاً:

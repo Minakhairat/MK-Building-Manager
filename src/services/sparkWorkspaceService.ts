@@ -648,6 +648,18 @@ export async function subscribeSparkWorkspace(
     return undefined;
   };
 
+  const syncInviteMemberNames = () => {
+    if (state.invitations.length === 0 || state.memberships.length === 0) return;
+    const memberById = new Map(state.memberships.map((m) => [m.id, m]));
+    state.invitations = state.invitations.map((inv) => {
+      if (!inv.usedByUid) return inv;
+      const matched = memberById.get(inv.usedByUid);
+      if (!matched) return inv;
+      const display = matched.email ? `${matched.name} (${matched.email})` : matched.name;
+      return { ...inv, usedByName: display };
+    });
+  };
+
   if (isBoardOrFinance) {
     unsubs.push(
       onSnapshot(
@@ -672,6 +684,7 @@ export async function subscribeSparkWorkspace(
               updatedAt: formatFirestoreDate(m.updatedAt),
             };
           });
+          syncInviteMemberNames();
           emit();
         },
         safeOnError
@@ -705,6 +718,7 @@ export async function subscribeSparkWorkspace(
               usedAt: formatFirestoreDate(inv.usedAt),
             };
           });
+          syncInviteMemberNames();
           emit();
         },
         safeOnError

@@ -318,6 +318,7 @@ export const App: React.FC = () => {
     initialSovereignError
   );
   const [pendingSovereignRaw, setPendingSovereignRaw] = useState<string>(initialSovereignRaw);
+  const [wizardStandalone, setWizardStandalone] = useState<boolean>(hasInitialCfgParam);
   const [joinedDemoScope, setJoinedDemoScope] = useState<{
     buildingId: string;
     ownerId?: string;
@@ -2461,6 +2462,7 @@ export const App: React.FC = () => {
           } catch {
             // Ignore
           }
+          setWizardStandalone(false);
           setIsLiveMode(false);
           setActiveScreen(
             activeRole === 'مالك وحدة' || activeRole === 'مستأجر'
@@ -2471,6 +2473,7 @@ export const App: React.FC = () => {
         onOpenWizard={() => {
           setJoinedDemoScope(null);
           setActiveRole('رئيس اتحاد الملاك');
+          setWizardStandalone(!hubUser);
           setActiveScreen('onboarding-wizard');
         }}
         onOpenJoin={() => setActiveScreen('join-building')}
@@ -2478,8 +2481,8 @@ export const App: React.FC = () => {
     );
   }
 
-  // Standalone Onboarding/Connector screen when opening a ?cfg= setup link (including malformed ?cfg=) before login
-  if (activeScreen === 'onboarding-wizard' && !isLiveMode && hasInitialCfgParam && !hubUser) {
+  // Standalone Onboarding/Connector screen when opening a ?cfg= setup link (including malformed ?cfg=) or pre-login connector
+  if (activeScreen === 'onboarding-wizard' && !isLiveMode && !hubUser && (hasInitialCfgParam || wizardStandalone)) {
     return (
       <div className="min-h-screen bg-slate-50 p-4 sm:p-8 flex flex-col justify-center">
         <Suspense
@@ -2497,6 +2500,7 @@ export const App: React.FC = () => {
                   setPendingSovereignPayload(null);
                   setPendingSovereignError(null);
                   setPendingSovereignRaw('');
+                  setWizardStandalone(false);
                   clearPendingJoinPersistence();
                   setActiveScreen('login');
                 }}

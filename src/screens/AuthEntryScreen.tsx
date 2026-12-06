@@ -359,6 +359,19 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                   <p className="text-[11px] text-slate-500 leading-relaxed pt-1">
                     الدخول في التشغيل الحي يتم بحساب Google فقط لحماية بيانات العمارة والملاك بدون كلمات مرور. يمكن لأي مالك وحدة أو مستأجر الدخول بحساب Google الخاص به واستخدام رابط الدعوة للانضمام لعمارته مباشرة.
                   </p>
+                  <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] text-slate-600">
+                      هل تجهّز مشروع Firebase مستقل للعميل قبل الدخول؟
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onOpenWizard}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-teal-300 text-teal-800 text-xs font-semibold rounded-lg hover:bg-teal-50"
+                    >
+                      <Database className="w-3.5 h-3.5" />
+                      <span>قواعد الأمان وفحص إعدادات المشروع</span>
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
