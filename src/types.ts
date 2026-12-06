@@ -366,6 +366,7 @@ export interface Invitation {
 export interface BuildingMembership {
   id: string;
   name: string;
+  inviteeName?: string;
   email?: string;
   role: DemoRole;
   unitSummary: string;

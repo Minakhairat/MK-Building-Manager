@@ -2600,79 +2600,88 @@ export const SettingsMembershipScreen: React.FC<{
         <div className="px-4 sm:px-5 py-4 border-b border-slate-200 font-display text-base font-bold text-slate-900">
           أعضاء وصلاحيات الاتحاد {isLiveMode ? '' : '(في الذاكرة)'}
         </div>
-        <div className="divide-y divide-slate-100">
-          {building.memberships.map((mem) => {
-            const effectiveDate = mem.updatedAt || mem.joinedAt;
-            return (
-              <div
-                key={mem.id}
-                className="p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="min-w-0 space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-slate-900 truncate">
-                      {mem.name}
-                    </span>
-                    <span className="text-[11px] font-medium px-2 py-0.5 rounded bg-teal-50 text-teal-800 border border-teal-200">
-                      {mem.role}
-                    </span>
-                  </div>
-                  <div className="text-xs text-slate-600 font-mono-num break-all">
-                    {mem.email ? mem.email : 'البريد الإلكتروني غير مسجل'}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
-                    <span>الوحدات: <span className="font-mono-num">{mem.unitSummary}</span></span>
-                    {effectiveDate && (
-                      <span>
-                        تاريخ الصلاحية: <span className="font-mono-num">{effectiveDate}</span>
-                      </span>
-                    )}
-                    {mem.joinedAt && mem.updatedAt && mem.joinedAt !== mem.updatedAt && (
-                      <span>
-                        تاريخ الانضمام: <span className="font-mono-num">{mem.joinedAt}</span>
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
-                  <select
-                    value={mem.role}
-                    onChange={(e) =>
-                      onChangeMemberRole(mem.id, e.target.value as DemoRole)
-                    }
-                    className="flex-1 sm:flex-none px-2.5 py-2 border border-slate-200 rounded-lg text-xs bg-white"
-                  >
-                    {UNIFIED_ASSOCIATION_ROLES.map((r) => (
-                      <option key={r} value={r}>
-                        {r}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => onToggleMemberStatus(mem.id)}
-                    className={`px-3 py-2 rounded-lg text-xs font-semibold border ${
-                      mem.status === 'نشط'
-                        ? 'border-emerald-200 text-emerald-700 bg-emerald-50'
-                        : 'border-slate-200 text-slate-500 bg-slate-50'
-                    }`}
-                  >
-                    {mem.status}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-          {building.memberships.length === 0 && (
-            <div className="p-6 text-center text-xs text-slate-500">
-              لا يوجد أعضاء مسجلون في هذه العمارة حالياً.
-            </div>
-          )}
+        <div className="overflow-x-auto">
+          <table className="w-full text-right text-xs">
+            <thead className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600">
+              <tr>
+                <th className="py-3 px-4 font-semibold">الاسم (حساب Google)</th>
+                <th className="py-3 px-4 font-semibold">اسم المدعو</th>
+                <th className="py-3 px-4 font-semibold">البريد الإلكتروني</th>
+                <th className="py-3 px-4 font-semibold">الوحدة</th>
+                <th className="py-3 px-4 font-semibold">تاريخ الصلاحية</th>
+                <th className="py-3 px-4 font-semibold">الدور والحالة</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {building.memberships.map((mem) => {
+                const effectiveDate = mem.updatedAt || mem.joinedAt;
+                const displayAccountName = mem.name?.trim() || mem.email?.trim() || '—';
+                return (
+                  <tr key={mem.id} className="hover:bg-slate-50/70">
+                    <td className="py-3.5 px-4 font-semibold text-slate-900 whitespace-nowrap">
+                      {displayAccountName}
+                    </td>
+                    <td className="py-3.5 px-4 text-slate-600 whitespace-nowrap">
+                      {mem.inviteeName?.trim() || '—'}
+                    </td>
+                    <td className="py-3.5 px-4 text-slate-600 font-mono-num whitespace-nowrap">
+                      {mem.email ? mem.email : '—'}
+                    </td>
+                    <td className="py-3.5 px-4 font-mono-num text-slate-700 whitespace-nowrap">
+                      {mem.unitSummary}
+                    </td>
+                    <td className="py-3.5 px-4 font-mono-num text-slate-600 whitespace-nowrap">
+                      <div>{effectiveDate || '—'}</div>
+                      {mem.joinedAt && mem.updatedAt && mem.joinedAt !== mem.updatedAt && (
+                        <div className="text-[10px] text-slate-400">
+                          انضم: {mem.joinedAt}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-4 whitespace-nowrap">
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={mem.role}
+                          onChange={(e) =>
+                            onChangeMemberRole(mem.id, e.target.value as DemoRole)
+                          }
+                          className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs bg-white"
+                        >
+                          {UNIFIED_ASSOCIATION_ROLES.map((r) => (
+                            <option key={r} value={r}>
+                              {r}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          onClick={() => onToggleMemberStatus(mem.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold border ${
+                            mem.status === 'نشط'
+                              ? 'border-emerald-200 text-emerald-700 bg-emerald-50'
+                              : 'border-slate-200 text-slate-500 bg-slate-50'
+                          }`}
+                        >
+                          {mem.status}
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+              {building.memberships.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="p-6 text-center text-xs text-slate-500">
+                    لا يوجد أعضاء مسجلون في هذه العمارة حالياً.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
         </div>
       </div>
 
-      {/* Sovereign Client Firebase Connector & Rules Panel (Read-only explanation in Demo) */}
+      {/* Sovereign Client Firebase Connector & Rules Panel (Read-only in Demo) */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 sm:p-5 space-y-3.5">
         <div>
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2681,12 +2690,14 @@ export const SettingsMembershipScreen: React.FC<{
             </h2>
             {!isLiveMode && (
               <span className="text-[11px] font-semibold px-2.5 py-1 rounded-md bg-amber-50 text-amber-900 border border-amber-200">
-                وضع المعاينة — للعرض والقراءة فقط
+                متاح للقراءة فقط في وضع العرض التجريبي
               </span>
             )}
           </div>
           <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-            بيانات المبنى المالية ووحداته وحساباته تبقى محفوظة بالكامل داخل مشروع Firebase الخاص بالعميل وحده — ولا يُخزَّن في المنصة سوى رابط التوجيه العام. انشر قواعد الأمان التالية داخل مشروع العميل قبل لصق الإعدادات.
+            {!isLiveMode
+              ? 'متاح للقراءة فقط في وضع العرض التجريبي — وتبقى بيانات المبنى المالية ووحداته وحساباته في التشغيل الفعلي محفوظة بالكامل داخل مشروع Firebase الخاص بالعميل وحده.'
+              : 'بيانات المبنى المالية ووحداته وحساباته تبقى محفوظة بالكامل داخل مشروع Firebase الخاص بالعميل وحده — ولا يُخزَّن في المنصة سوى رابط التوجيه العام. انشر قواعد الأمان التالية داخل مشروع العميل قبل لصق الإعدادات.'}
           </p>
         </div>
         <FirestoreRulesPanel compact />

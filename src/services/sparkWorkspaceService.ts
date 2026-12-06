@@ -98,6 +98,14 @@ export function clearRegisteredSovereignConfigs(): void {
   activeBuildingSovereignConfigs.clear();
 }
 
+const syncedPublicBuildings = new Set<string>();
+const syncedPublicInvites = new Set<string>();
+const selfHealedMembers = new Set<string>();
+
+function publicInviteLookupId(buildingId: string, code: string): string {
+  return `${buildingId}__${code}`;
+}
+
 function withTimeout<T>(promise: Promise<T>, ms = 15000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => {
@@ -325,12 +333,20 @@ export async function createSparkBuildingWorkspace(params: {
 
   batch.set(doc(target.db, 'workspaces', buildingId, 'members', uid), {
     uid,
-    name: params.user.displayName.slice(0, 120),
-    email: params.user.email.slice(0, 254),
+    name: (target.auth.currentUser?.displayName?.trim() || params.user.displayName?.trim() || params.user.email || 'رئيس الاتحاد').slice(0, 120),
+    email: (target.auth.currentUser?.email?.trim() || params.user.email || '').slice(0, 254),
     role: 'association_president',
     unitSummary: 'رئيس الاتحاد',
     status: 'active',
     joinedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  // Zero-PII public building existence record for pre-login invite verification
+  batch.set(doc(target.db, 'publicBuildingLookup', buildingId), {
+    buildingId,
+    buildingName: params.name.trim().slice(0, 140),
+    active: true,
     updatedAt: serverTimestamp(),
   });
 
@@ -423,6 +439,8 @@ export async function subscribeSparkWorkspace(
     throw new Error('لا توجد لك عضوية نشطة في هذه العمارة. تأكد من الانضمام بكود دعوة ساري.');
   }
   const initialMember = memberSnap.data() as {
+    name?: string;
+    email?: string;
     role?: string;
     status?: string;
     unitSummary?: string;
@@ -431,12 +449,58 @@ export async function subscribeSparkWorkspace(
     throw new Error('تم إيقاف عضويتك في هذه العمارة.');
   }
 
+  // One-time self-heal: ensure the member's own Firestore record stores their real Google account displayName/email
+  const selfHealKey = `${buildingId}:${uid}`;
+  if (!selfHealedMembers.has(selfHealKey)) {
+    selfHealedMembers.add(selfHealKey);
+    const realAuthName = target.auth.currentUser?.displayName?.trim() ?? '';
+    const realAuthEmail = target.auth.currentUser?.email?.trim() ?? '';
+    const desiredName = (realAuthName || realAuthEmail).slice(0, 120);
+    const desiredEmail = realAuthEmail.slice(0, 254);
+    const storedName = String(initialMember.name ?? '').trim();
+    const storedEmail = String(initialMember.email ?? '').trim();
+    if (desiredName && (storedName !== desiredName || (desiredEmail && storedEmail !== desiredEmail))) {
+      void updateDoc(doc(target.db, 'workspaces', buildingId, 'members', uid), {
+        name: desiredName,
+        ...(desiredEmail ? { email: desiredEmail } : {}),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {
+        // Non-fatal if older rules do not allow self-sync yet
+      });
+    }
+  }
+
   let currentRole: DemoRole = mapBackendRoleToUiRole(initialMember.role);
   let currentMemberUnitSummary = String(initialMember.unitSummary ?? '').trim();
   const isBoardOrFinance =
     initialMember.role === 'association_president' ||
     initialMember.role === 'treasurer' ||
     initialMember.role === 'manager';
+
+  // One-time backfill of zero-PII publicBuildingLookup for buildings created before this release
+  if (isBoardOrFinance && !syncedPublicBuildings.has(buildingId)) {
+    syncedPublicBuildings.add(buildingId);
+    void getDoc(doc(target.db, 'workspaces', buildingId))
+      .then((wsSnap) => {
+        const bName = String(wsSnap.data()?.name ?? '').trim();
+        if (bName.length >= 2) {
+          return setDoc(
+            doc(target.db, 'publicBuildingLookup', buildingId),
+            {
+              buildingId,
+              buildingName: bName.slice(0, 140),
+              active: true,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+        }
+        return undefined;
+      })
+      .catch(() => {
+        // Non-fatal
+      });
+  }
 
   const today = getTodayIsoDate();
   const state: BuildingData = {
@@ -648,16 +712,61 @@ export async function subscribeSparkWorkspace(
     return undefined;
   };
 
-  const syncInviteMemberNames = () => {
-    if (state.invitations.length === 0 || state.memberships.length === 0) return;
-    const memberById = new Map(state.memberships.map((m) => [m.id, m]));
-    state.invitations = state.invitations.map((inv) => {
-      if (!inv.usedByUid) return inv;
-      const matched = memberById.get(inv.usedByUid);
-      if (!matched) return inv;
-      const display = matched.email ? `${matched.name} (${matched.email})` : matched.name;
-      return { ...inv, usedByName: display };
-    });
+  const memberInviteCodeByUid = new Map<string, string>();
+  const rawMemberNameByUid = new Map<string, string>();
+  const rawMemberInviteeByUid = new Map<string, string>();
+
+  const syncMembersAndInvites = () => {
+    // 1. Reconcile member inviteeName from invitations & prevent legacy invite-note text from appearing as account name
+    if (state.memberships.length > 0 && state.invitations.length > 0) {
+      const inviteByUsedUid = new Map<string, Invitation>();
+      const inviteByCode = new Map<string, Invitation>();
+      for (const inv of state.invitations) {
+        if (inv.usedByUid) inviteByUsedUid.set(inv.usedByUid, inv);
+        inviteByCode.set(inv.code.toUpperCase(), inv);
+      }
+
+      state.memberships = state.memberships.map((mem) => {
+        const invCode = memberInviteCodeByUid.get(mem.id)?.toUpperCase();
+        const matchedInv =
+          inviteByUsedUid.get(mem.id) ?? (invCode ? inviteByCode.get(invCode) : undefined);
+        const storedInvitee = rawMemberInviteeByUid.get(mem.id) ?? '';
+        const invNote =
+          storedInvitee ||
+          (matchedInv && matchedInv.inviteeName && matchedInv.inviteeName !== 'عضو مدعو'
+            ? matchedInv.inviteeName.trim()
+            : '');
+        const rawName = rawMemberNameByUid.get(mem.id) ?? mem.name;
+        // If legacy member record stored the invite note verbatim as `name`, display email instead of invite note
+        const cleanAccountName =
+          invNote &&
+          rawName.trim() === invNote &&
+          mem.email &&
+          mem.email.trim().length > 0
+            ? mem.email.trim()
+            : rawName;
+        return {
+          ...mem,
+          name: cleanAccountName,
+          inviteeName: invNote || undefined,
+        };
+      });
+    }
+
+    // 2. Enrich used invitations with real joined member name/email
+    if (state.invitations.length > 0 && state.memberships.length > 0) {
+      const memberById = new Map(state.memberships.map((m) => [m.id, m]));
+      state.invitations = state.invitations.map((inv) => {
+        if (!inv.usedByUid) return inv;
+        const matched = memberById.get(inv.usedByUid);
+        if (!matched) return inv;
+        const display =
+          matched.email && matched.name !== matched.email
+            ? `${matched.name} (${matched.email})`
+            : matched.name;
+        return { ...inv, usedByName: display };
+      });
+    }
   };
 
   if (isBoardOrFinance) {
@@ -665,17 +774,30 @@ export async function subscribeSparkWorkspace(
       onSnapshot(
         query(collection(target.db, 'workspaces', buildingId, 'members'), limit(200)),
         (snap) => {
+          memberInviteCodeByUid.clear();
+          rawMemberNameByUid.clear();
+          rawMemberInviteeByUid.clear();
           state.memberships = snap.docs.map((d): BuildingMembership => {
             const m = d.data();
             const roleLabel = mapBackendRoleToUiRole(String(m.role ?? 'owner'));
             const emailStr = typeof m.email === 'string' && m.email.trim() ? m.email.trim() : undefined;
+            const inviteeStr =
+              typeof m.inviteeName === 'string' && m.inviteeName.trim()
+                ? m.inviteeName.trim()
+                : undefined;
             const nameStr =
               typeof m.name === 'string' && m.name.trim()
                 ? m.name.trim()
                 : emailStr ?? 'عضو';
+            if (typeof m.inviteCode === 'string' && m.inviteCode.trim()) {
+              memberInviteCodeByUid.set(d.id, m.inviteCode.trim());
+            }
+            rawMemberNameByUid.set(d.id, nameStr);
+            if (inviteeStr) rawMemberInviteeByUid.set(d.id, inviteeStr);
             return {
               id: d.id,
               name: nameStr,
+              inviteeName: inviteeStr,
               email: emailStr,
               role: roleLabel as BuildingMembership['role'],
               unitSummary: String(m.unitSummary ?? '—'),
@@ -684,7 +806,7 @@ export async function subscribeSparkWorkspace(
               updatedAt: formatFirestoreDate(m.updatedAt),
             };
           });
-          syncInviteMemberNames();
+          syncMembersAndInvites();
           emit();
         },
         safeOnError
@@ -698,6 +820,9 @@ export async function subscribeSparkWorkspace(
       onSnapshot(
         query(collection(target.db, 'workspaces', buildingId, 'invites'), limit(100)),
         (snap) => {
+          const isFinanceAdmin =
+            initialMember.role === 'association_president' ||
+            initialMember.role === 'treasurer';
           state.invitations = snap.docs.map((d): Invitation => {
             const inv = d.data();
             const statusMap: Record<string, Invitation['status']> = {
@@ -705,9 +830,33 @@ export async function subscribeSparkWorkspace(
               used: 'مستخدمة',
               revoked: 'مستخدمة',
             };
+            const codeStr = String(inv.code ?? d.id);
+            const lookupId = publicInviteLookupId(buildingId, codeStr);
+            // One-time backfill of zero-PII publicInviteLookup for legacy invites
+            if (isFinanceAdmin && !syncedPublicInvites.has(lookupId)) {
+              syncedPublicInvites.add(lookupId);
+              const invStatus =
+                inv.status === 'used' || inv.status === 'revoked' ? inv.status : 'active';
+              void setDoc(
+                doc(target.db, 'publicInviteLookup', lookupId),
+                {
+                  buildingId,
+                  buildingName: String(inv.buildingName ?? state.name ?? buildingId).slice(0, 140),
+                  code: codeStr,
+                  role: String(inv.role ?? 'owner'),
+                  unitCode: String(inv.unitCode ?? 'عام').slice(0, 32),
+                  status: invStatus,
+                  expiresAt: String(inv.expiresAt ?? today).slice(0, 40),
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              ).catch(() => {
+                // Non-fatal
+              });
+            }
             return {
               id: d.id,
-              code: String(inv.code ?? d.id),
+              code: codeStr,
               inviteeName: String(inv.note || 'عضو مدعو'),
               phone: '',
               role: mapBackendRoleToUiRole(String(inv.role ?? 'owner')),
@@ -718,7 +867,7 @@ export async function subscribeSparkWorkspace(
               usedAt: formatFirestoreDate(inv.usedAt),
             };
           });
-          syncInviteMemberNames();
+          syncMembersAndInvites();
           emit();
         },
         safeOnError
@@ -1160,6 +1309,10 @@ export async function sparkDeleteInvite(buildingId: string, inviteCode: string):
   const target = await resolveWorkspaceTarget(buildingId);
   try {
     await withTimeout(deleteDoc(doc(target.db, 'workspaces', buildingId, 'invites', inviteCode)), 15000);
+    // Also clean up zero-PII public invite lookup if present
+    await deleteDoc(
+      doc(target.db, 'publicInviteLookup', publicInviteLookupId(buildingId, inviteCode))
+    ).catch(() => {});
   } catch (error) {
     handleFirestoreError(
       target.auth,
@@ -1199,22 +1352,51 @@ export async function sparkCreateInvite(params: {
   const uid = target.uid;
   const rand = Math.floor(100000 + Math.random() * 900000);
   const code = `MK-${getTodayIsoDate().slice(0, 4)}-${rand}`;
+  const backendRole = mapUiRoleToBackendRole(params.role);
+  const cleanBuildingName = params.buildingName.slice(0, 140);
+  const cleanUnitCode = (params.unitCode || 'عام').slice(0, 32);
+  const cleanExpiresAt = params.expiresAt || getTodayIsoDate();
+  const lookupId = publicInviteLookupId(params.buildingId, code);
+
+  const batch = writeBatch(target.db);
+  batch.set(doc(target.db, 'workspaces', params.buildingId, 'invites', code), {
+    code,
+    buildingId: params.buildingId,
+    buildingName: cleanBuildingName,
+    role: backendRole,
+    unitCode: cleanUnitCode,
+    note: (params.note || '').slice(0, 200),
+    status: 'active',
+    expiresAt: cleanExpiresAt,
+    createdByUid: uid,
+    createdAt: serverTimestamp(),
+  });
+  // Zero-PII public lookup records so invite links verify BEFORE Google sign-in
+  batch.set(
+    doc(target.db, 'publicBuildingLookup', params.buildingId),
+    {
+      buildingId: params.buildingId,
+      buildingName: cleanBuildingName,
+      active: true,
+      updatedAt: serverTimestamp(),
+    },
+    { merge: true }
+  );
+  batch.set(doc(target.db, 'publicInviteLookup', lookupId), {
+    buildingId: params.buildingId,
+    buildingName: cleanBuildingName,
+    code,
+    role: backendRole,
+    unitCode: cleanUnitCode,
+    status: 'active',
+    expiresAt: cleanExpiresAt,
+    updatedAt: serverTimestamp(),
+  });
+
   try {
-    await withTimeout(
-      setDoc(doc(target.db, 'workspaces', params.buildingId, 'invites', code), {
-        code,
-        buildingId: params.buildingId,
-        buildingName: params.buildingName.slice(0, 140),
-        role: mapUiRoleToBackendRole(params.role),
-        unitCode: (params.unitCode || 'عام').slice(0, 32),
-        note: (params.note || '').slice(0, 200),
-        status: 'active',
-        expiresAt: params.expiresAt || getTodayIsoDate(),
-        createdByUid: uid,
-        createdAt: serverTimestamp(),
-      }),
-      15000
-    );
+    await withTimeout(batch.commit(), 15000);
+    syncedPublicBuildings.add(params.buildingId);
+    syncedPublicInvites.add(lookupId);
   } catch (error) {
     handleFirestoreError(
       target.auth,
@@ -1225,6 +1407,15 @@ export async function sparkCreateInvite(params: {
   }
   return code;
 }
+
+export type InviteValidationReason =
+  | 'valid'
+  | 'building_not_found'
+  | 'code_not_found'
+  | 'code_used'
+  | 'code_expired'
+  | 'invalid_format'
+  | 'network_error';
 
 export interface SparkInvitePreview {
   buildingId: string;
@@ -1238,70 +1429,174 @@ export interface SparkInvitePreview {
 }
 
 /**
- * Fetches live invite details so the Join screen immediately displays
- * the building name, unit, role, and validity before clicking Join (Section 0.1).
+ * Verifies building existence and invite validity BEFORE any Google sign-in
+ * using zero-PII public lookup documents (with authenticated fallback for legacy invites).
+ * Returns 4 distinct, unambiguous failure states:
+ *   building_not_found | code_not_found | code_used | code_expired
  */
 export async function sparkPreviewInvite(params: {
   buildingId: string;
   inviteCode: string;
   sovereignConfig?: SovereignFirebaseConfig | null;
-}): Promise<{ ok: true; preview: SparkInvitePreview } | { ok: false; error: string }> {
+}): Promise<
+  | { ok: true; reason: 'valid'; preview: SparkInvitePreview }
+  | { ok: false; reason: Exclude<InviteValidationReason, 'valid'>; error: string; preview?: SparkInvitePreview }
+> {
   const cleanBuildingId = params.buildingId.trim();
   const cleanCode = params.inviteCode.trim().toUpperCase();
   if (!cleanBuildingId || !cleanCode) {
-    return { ok: false, error: 'أدخل رقم العمارة وكود الدعوة للمعاينة.' };
+    return {
+      ok: false,
+      reason: 'invalid_format',
+      error: 'أدخل رقم العمارة وكود الدعوة للتحقق.',
+    };
   }
+  if (!/^[a-zA-Z0-9_-]{3,80}$/.test(cleanBuildingId)) {
+    return {
+      ok: false,
+      reason: 'building_not_found',
+      error: `العمارة غير موجودة — رقم العمارة (${cleanBuildingId}) غير صالح.`,
+    };
+  }
+  if (!/^[a-zA-Z0-9_-]{4,64}$/.test(cleanCode)) {
+    return {
+      ok: false,
+      reason: 'code_not_found',
+      error: `كود الدعوة (${cleanCode}) غير صالح أو غير موجود.`,
+    };
+  }
+
   try {
-    const target = await resolveWorkspaceTarget(cleanBuildingId, params.sovereignConfig);
-    const [inviteSnap, memberSnap] = await withTimeout(
+    let db: Firestore;
+    let signedInUid: string | null = null;
+
+    if (params.sovereignConfig) {
+      const handle = getOrCreateSovereignApp(params.sovereignConfig);
+      db = handle.db;
+      signedInUid = handle.auth.currentUser?.uid ?? null;
+    } else {
+      const hubSdk = await ensureHubReady();
+      if (!hubSdk) {
+        return {
+          ok: false,
+          reason: 'network_error',
+          error: 'تعذر الاتصال بخدمة التحقق من الدعوة حالياً. تحقق من الاتصال بالإنترنت.',
+        };
+      }
+      db = hubSdk.db;
+      signedInUid = hubSdk.auth.currentUser?.uid ?? null;
+    }
+
+    const lookupId = publicInviteLookupId(cleanBuildingId, cleanCode);
+    const [bldgSnap, publicInvSnap] = await withTimeout(
       Promise.all([
-        getDoc(doc(target.db, 'workspaces', cleanBuildingId, 'invites', cleanCode)),
-        getDoc(doc(target.db, 'workspaces', cleanBuildingId, 'members', target.uid)),
+        getDoc(doc(db, 'publicBuildingLookup', cleanBuildingId)),
+        getDoc(doc(db, 'publicInviteLookup', lookupId)),
       ]),
       12000
     );
 
-    const alreadyMember =
-      memberSnap.exists() && String(memberSnap.data()?.status ?? '') === 'active';
+    // Optional authenticated read for alreadyMember check & legacy invite fallback
+    let alreadyMember = false;
+    let legacyInvData: Record<string, unknown> | null = null;
+    if (signedInUid) {
+      try {
+        const [memberSnap, legacyInvSnap] = await withTimeout(
+          Promise.all([
+            getDoc(doc(db, 'workspaces', cleanBuildingId, 'members', signedInUid)),
+            publicInvSnap.exists()
+              ? Promise.resolve(null)
+              : getDoc(doc(db, 'workspaces', cleanBuildingId, 'invites', cleanCode)),
+          ]),
+          10000
+        );
+        alreadyMember =
+          memberSnap.exists() && String(memberSnap.data()?.status ?? '') === 'active';
+        if (legacyInvSnap && legacyInvSnap.exists()) {
+          legacyInvData = legacyInvSnap.data() as Record<string, unknown>;
+        }
+      } catch {
+        // Non-fatal; rely on public lookup results
+      }
+    }
 
-    if (!inviteSnap.exists()) {
+    const invData = publicInvSnap.exists()
+      ? (publicInvSnap.data() as Record<string, unknown>)
+      : legacyInvData;
+
+    // 1. Neither building nor invite exists -> Building does not exist
+    if (!bldgSnap.exists() && !invData) {
       return {
         ok: false,
-        error: 'كود الدعوة غير صحيح أو غير موجود في هذه العمارة. تأكد من رقم العمارة والكود.',
+        reason: 'building_not_found',
+        error: `العمارة غير موجودة — رقم العمارة (${cleanBuildingId}) غير مسجل في النظام.`,
       };
     }
 
-    const inv = inviteSnap.data() as {
-      buildingName?: string;
-      role?: string;
-      unitCode?: string;
-      note?: string;
-      status?: string;
-      expiresAt?: string;
-    };
-    const isExpired = Boolean(inv.expiresAt && inv.expiresAt < getTodayIsoDate());
-    const status: SparkInvitePreview['status'] =
-      inv.status !== 'active' ? 'used' : isExpired ? 'expired' : 'active';
+    // 2. Building exists, but invite code does not exist
+    if (!invData) {
+      const bName = String(bldgSnap.data()?.buildingName ?? cleanBuildingId);
+      return {
+        ok: false,
+        reason: 'code_not_found',
+        error: `كود الدعوة (${cleanCode}) غير موجود في عمارة «${bName}». تأكد من الكود المرسل لك من رئيس الاتحاد.`,
+      };
+    }
 
+    const buildingName = String(invData.buildingName ?? bldgSnap.data()?.buildingName ?? cleanBuildingId);
+    const unitCode = String(invData.unitCode ?? 'عام');
+    const roleLabel = mapBackendRoleToUiRole(String(invData.role ?? 'owner'));
+    const expiresAt = String(invData.expiresAt ?? '');
+    const rawStatus = String(invData.status ?? 'active');
+    const isExpired = Boolean(expiresAt && expiresAt < getTodayIsoDate());
+
+    const status: SparkInvitePreview['status'] =
+      rawStatus !== 'active' ? 'used' : isExpired ? 'expired' : 'active';
+
+    const preview: SparkInvitePreview = {
+      buildingId: cleanBuildingId,
+      buildingName,
+      unitCode,
+      roleLabel,
+      inviteeName: '',
+      expiresAt,
+      status,
+      alreadyMember,
+    };
+
+    // 3. Invite code already consumed / revoked (unless user is already an active member)
+    if (status === 'used' && !alreadyMember) {
+      return {
+        ok: false,
+        reason: 'code_used',
+        error: `كود الدعوة (${cleanCode}) لعمارة «${buildingName}» مستهلك مسبقاً أو تم إلغاؤه ولا يمكن استخدامه مرة أخرى.`,
+        preview,
+      };
+    }
+
+    // 4. Invite code expired
+    if (status === 'expired' && !alreadyMember) {
+      return {
+        ok: false,
+        reason: 'code_expired',
+        error: `انتهت صلاحية كود الدعوة (${cleanCode}) بتاريخ ${expiresAt}. اطلب من رئيس اتحاد الملاك إصدار دعوة جديدة.`,
+        preview,
+      };
+    }
+
+    // 5. Verified valid & active!
     return {
       ok: true,
-      preview: {
-        buildingId: cleanBuildingId,
-        buildingName: String(inv.buildingName ?? cleanBuildingId),
-        unitCode: String(inv.unitCode ?? 'عام'),
-        roleLabel: mapBackendRoleToUiRole(String(inv.role ?? 'owner')),
-        inviteeName: String(inv.note ?? '').trim(),
-        expiresAt: String(inv.expiresAt ?? ''),
-        status,
-        alreadyMember,
-      },
+      reason: 'valid',
+      preview,
     };
   } catch (error) {
     return {
       ok: false,
+      reason: 'network_error',
       error: translateFirebaseError(
         error,
-        'تعذر قراءة تفاصيل الدعوة حالياً. تأكد من الاتصال بالإنترنت ومن صحة رقم العمارة.'
+        'تعذر الاتصال للتحقق من رابط الدعوة حالياً. تأكد من الاتصال بالإنترنت ثم أعد المحاولة.'
       ),
     };
   }
@@ -1424,6 +1719,7 @@ export async function sparkRedeemInvite(params: {
       buildingName?: string;
       role?: string;
       unitCode?: string;
+      note?: string;
       status?: string;
       expiresAt?: string;
     };
@@ -1443,6 +1739,21 @@ export async function sparkRedeemInvite(params: {
     const backendRole = String(inv.role ?? 'owner');
     const buildingName = String(inv.buildingName ?? cleanBuildingId);
     const unitCode = String(inv.unitCode || 'غير محدد').slice(0, 120);
+    const inviteeNote = String(inv.note ?? '').trim().slice(0, 120);
+
+    // Strictly use the signed-in Google account's displayName (falling back to email) — NEVER the invite note
+    const realAccountEmail = (
+      target.auth.currentUser?.email?.trim() ||
+      params.user.email?.trim() ||
+      ''
+    ).slice(0, 254);
+    const realAccountName = (
+      target.auth.currentUser?.displayName?.trim() ||
+      params.user.displayName?.trim() ||
+      realAccountEmail ||
+      'عضو'
+    ).slice(0, 120);
+
     const link: HubBuildingLink = {
       buildingId: cleanBuildingId,
       buildingName,
@@ -1458,11 +1769,26 @@ export async function sparkRedeemInvite(params: {
       linkedAt: new Date().toISOString(),
     };
 
+    // Check if zero-PII publicInviteLookup exists so we update it atomically without failing legacy invites
+    const publicInvRef = doc(
+      target.db,
+      'publicInviteLookup',
+      publicInviteLookupId(cleanBuildingId, cleanCode)
+    );
+    let hasPublicInvDoc = false;
+    try {
+      const pubSnap = await withTimeout(getDoc(publicInvRef), 6000);
+      hasPublicInvDoc = pubSnap.exists() && String(pubSnap.data()?.status ?? '') === 'active';
+    } catch {
+      hasPublicInvDoc = false;
+    }
+
     const batch = writeBatch(target.db);
     batch.set(memberRef, {
       uid,
-      name: (params.user.displayName || 'عضو جديد').trim().slice(0, 120),
-      email: (params.user.email || '').trim().slice(0, 254),
+      name: realAccountName,
+      ...(inviteeNote ? { inviteeName: inviteeNote } : {}),
+      email: realAccountEmail,
       role: backendRole,
       unitSummary: unitCode,
       status: 'active',
@@ -1476,6 +1802,12 @@ export async function sparkRedeemInvite(params: {
       usedByUid: uid,
       usedAt: serverTimestamp(),
     });
+    if (hasPublicInvDoc) {
+      batch.update(publicInvRef, {
+        status: 'used',
+        updatedAt: serverTimestamp(),
+      });
+    }
     if (!target.sovereignConfig) {
       batch.set(
         doc(target.db, 'users', target.hubUid, 'buildingLinks', cleanBuildingId),

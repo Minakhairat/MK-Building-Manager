@@ -10,7 +10,6 @@ import {
   collection,
   deleteDoc,
   doc,
-  getDoc,
   getDocs,
   getFirestore,
   initializeFirestore,
@@ -517,7 +516,7 @@ export async function disposeAllSovereignApps(): Promise<void> {
 /**
  * 5-Step Pre-Login Verification executed AT INPUT TIME (before any Google sign-in):
  *   1. Fields validation (projectId, apiKey, authDomain, appId + optional fields)
- *   2. Firestore database reachability
+ *   2. Firestore database existence & project/API-key match (via fast REST probe — never hangs as fake network timeout)
  *   3. Firebase Auth & Google Sign-In availability
  *   4. Current hostname present in Authorized Domains
  *   5. Security Rules (firestore.rules) deployed and enforcing default-deny
@@ -527,7 +526,7 @@ export async function runSovereignPreFlightChecks(
 ): Promise<SovereignPreflightReport> {
   const steps: SovereignPreflightStep[] = [
     { id: 'fields', label: '1. التحقق من الحقول المطلوبة والاختيارية', status: 'pending', detail: '' },
-    { id: 'firestore', label: '2. الاتصال بقاعدة بيانات Firestore', status: 'pending', detail: '' },
+    { id: 'firestore', label: '2. وجود المشروع وقاعدة بيانات Firestore', status: 'pending', detail: '' },
     { id: 'google_auth', label: '3. تفعيل Firebase Authentication ومزوّد Google', status: 'pending', detail: '' },
     { id: 'authorized_domain', label: '4. وجود النطاق الحالي في Authorized Domains', status: 'pending', detail: '' },
     { id: 'security_rules', label: '5. نشر قواعد الأمان (firestore.rules)', status: 'pending', detail: '' },
@@ -551,101 +550,34 @@ export async function runSovereignPreFlightChecks(
     detail: `الحقول الإلزامية مكتملة وسليمة للمشروع (${payload.projectId}).`,
   };
 
-  // Step 2 + Step 5: Probe Firestore & Security Rules
-  const tempName = `mk-sovereign-probe-${Date.now()}`;
-  let tempApp: FirebaseApp | null = null;
-  let firestoreOk = false;
-  let rulesStatus: PreflightStepStatus = 'pending';
-  let rulesDetail = '';
-
-  try {
-    tempApp = initializeApp(
-      {
-        apiKey: payload.apiKey,
-        authDomain: payload.authDomain,
-        projectId: payload.projectId,
-        storageBucket: payload.storageBucket,
-        appId: payload.appId,
-      },
-      tempName
-    );
-    const db = payload.firestoreDatabaseId
-      ? initializeFirestore(tempApp, { localCache: memoryLocalCache() }, payload.firestoreDatabaseId)
-      : initializeFirestore(tempApp, { localCache: memoryLocalCache() });
-
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error('deadline-exceeded')), 10000);
-    });
-
-    await Promise.race([getDoc(doc(db, 'system', 'healthcheck')), timeoutPromise]);
-
-    // Unauthenticated read succeeded => Firestore exists, BUT rules are open (Test Mode)!
-    firestoreOk = true;
-    steps[1] = {
-      ...steps[1],
-      status: 'pass',
-      detail: `تم الاتصال بنجاح بقاعدة Firestore في المشروع (${payload.projectId}).`,
-    };
-    rulesStatus = 'fail';
-    rulesDetail =
-      'قاعدة البيانات مفتوحة حالياً للقراءة بدون تسجيل دخول (وضع الاختبار). يجب نسخ ونشر قواعد firestore.rules أعلاه أولاً قبل البدء.';
-  } catch (err) {
-    const code = extractFirebaseErrorCode(err);
-    if (code === 'permission-denied' || code === 'firestore/permission-denied') {
-      firestoreOk = true;
-      steps[1] = {
-        ...steps[1],
-        status: 'pass',
-        detail: `قاعدة Firestore في المشروع (${payload.projectId}) نشطة ومتصلة.`,
-      };
-      rulesStatus = 'pass';
-      rulesDetail = 'قواعد الأمان منشورة وتمنع الوصول غير المصرح به (Default-Deny نشط).';
-    } else if (code === 'not-found' || code === 'firestore/not-found') {
-      steps[1] = {
-        ...steps[1],
-        status: 'fail',
-        detail: `لم يتم العثور على قاعدة Firestore في المشروع (${payload.projectId}). أنشئ قاعدة Firestore داخل Firebase Console أولاً.`,
-      };
-      rulesStatus = 'fail';
-      rulesDetail = 'لا يمكن التحقق من قواعد الأمان قبل إنشاء قاعدة Firestore.';
-    } else if (code === 'auth/invalid-api-key' || code === 'invalid-argument') {
-      steps[1] = {
-        ...steps[1],
-        status: 'fail',
-        detail: 'مفتاح apiKey أو projectId غير صحيح.',
-      };
-      rulesStatus = 'fail';
-      rulesDetail = 'صحّح بيانات المشروع أولاً.';
-    } else {
-      steps[1] = {
-        ...steps[1],
-        status: 'fail',
-        detail: translateFirebaseError(
-          err,
-          `تعذر الاتصال بقاعدة Firestore للمشروع (${payload.projectId}). تأكد من تفعيل Firestore واتصال الإنترنت.`
-        ),
-      };
-      rulesStatus = 'fail';
-      rulesDetail = 'تعذر التحقق من قواعد الأمان بسبب فشل الاتصال بـ Firestore.';
+  const fetchWithTimeout = async (url: string, init?: RequestInit, ms = 8000): Promise<Response> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), ms);
+    try {
+      return await fetch(url, { ...init, signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
     }
-  } finally {
-    if (tempApp) {
-      try {
-        await deleteApp(tempApp);
-      } catch {
-        // Ignore cleanup errors
-      }
-    }
-  }
+  };
 
-  // Step 3 + Step 4: Verify Firebase Auth, Google Sign-In & Authorized Domains via Identity Toolkit public API
   const currentHost =
     typeof window !== 'undefined' ? window.location.hostname.toLowerCase() : '';
+  const dbId = payload.firestoreDatabaseId?.trim() || '(default)';
+
+  let firestoreOk = false;
   let authOk = false;
   let domainOk = false;
+  let rulesStatus: PreflightStepStatus = 'fail';
+  let rulesDetail = '';
+
+  // Probe A: Identity Toolkit getProjectConfig (immediately detects invalid API key, non-existent project, or Auth config)
+  let apiKeyInvalid = false;
+  let apiKeyBelongsToOtherProject = false;
+  let authNetworkFailed = false;
+  let authDomains: string[] = [];
 
   try {
-    const cfgResp = await fetch(
+    const cfgResp = await fetchWithTimeout(
       `https://www.googleapis.com/identitytoolkit/v3/relyingparty/getProjectConfig?key=${encodeURIComponent(
         payload.apiKey
       )}`
@@ -658,18 +590,24 @@ export async function runSovereignPreFlightChecks(
 
     if (!cfgResp.ok || cfgJson.error) {
       const errMsg = String(cfgJson.error?.message ?? '');
-      if (errMsg.includes('API_KEY_INVALID') || errMsg.includes('INVALID_API_KEY')) {
+      const errUpper = errMsg.toUpperCase();
+      if (
+        errUpper.includes('API_KEY_INVALID') ||
+        errUpper.includes('INVALID_API_KEY') ||
+        errUpper.includes('API KEY NOT VALID')
+      ) {
+        apiKeyInvalid = true;
         steps[2] = {
           ...steps[2],
           status: 'fail',
-          detail: 'مفتاح «apiKey» مرفوض من Firebase Authentication. تأكد من نسخه بشكل صحيح.',
+          detail: `مفتاح «apiKey» غير صالح أو لا يتبع لمشروع Firebase موجود (${payload.projectId}).`,
         };
         steps[3] = {
           ...steps[3],
           status: 'fail',
-          detail: 'تعذر فحص Authorized Domains لأن مفتاح apiKey غير صالح.',
+          detail: `تعذر فحص النطاقات المصرح بها لأن المشروع (${payload.projectId}) غير موجود أو مفتاح apiKey غير صالح.`,
         };
-      } else if (errMsg.includes('CONFIGURATION_NOT_FOUND')) {
+      } else if (errUpper.includes('CONFIGURATION_NOT_FOUND')) {
         steps[2] = {
           ...steps[2],
           status: 'fail',
@@ -684,30 +622,47 @@ export async function runSovereignPreFlightChecks(
       } else {
         steps[2] = {
           ...steps[2],
-          status: 'warn',
-          detail: `تعذر التأكد تلقائياً من تفعيل Google Sign-In (${errMsg || 'استجابة غير متوقعة'}). تأكد من تفعيل مزوّد Google في Authentication ← Sign-in method.`,
+          status: 'fail',
+          detail: `تعذر التحقق من إعدادات Firebase Authentication للمشروع (${payload.projectId})${errMsg ? `: ${errMsg}` : ''}.`,
         };
         steps[3] = {
           ...steps[3],
-          status: 'warn',
-          detail: currentHost
-            ? `تأكد يدوياً من وجود النطاق (${currentHost}) داخل Authentication ← Settings ← Authorized domains.`
-            : 'تأكد من إضافة نطاق التطبيق في Authorized domains.',
+          status: 'fail',
+          detail: `تعذر قراءة قائمة Authorized Domains للمشروع (${payload.projectId}).`,
         };
-        authOk = true;
-        domainOk = true;
       }
     } else {
-      // Auth service IS enabled; verify Authorized Domains list directly
-      const domains = Array.isArray(cfgJson.authorizedDomains)
+      authDomains = Array.isArray(cfgJson.authorizedDomains)
         ? cfgJson.authorizedDomains.map((d) => String(d).toLowerCase())
         : [];
+
+      // Cross-check that this API key actually belongs to payload.projectId
+      const expectedFirebaseAppDomain = `${payload.projectId.toLowerCase()}.firebaseapp.com`;
+      const expectedWebAppDomain = `${payload.projectId.toLowerCase()}.web.app`;
+      const hasAnyFirebaseDomain = authDomains.some(
+        (d) => d.endsWith('.firebaseapp.com') || d.endsWith('.web.app')
+      );
+      if (
+        hasAnyFirebaseDomain &&
+        !authDomains.includes(expectedFirebaseAppDomain) &&
+        !authDomains.includes(expectedWebAppDomain)
+      ) {
+        apiKeyBelongsToOtherProject = true;
+      }
+
       const isHostAllowed =
         !currentHost ||
-        domains.includes(currentHost) ||
-        domains.some((d) => currentHost.endsWith(`.${d}`));
+        authDomains.includes(currentHost) ||
+        authDomains.some((d) => currentHost.endsWith(`.${d}`));
 
-      if (isHostAllowed) {
+      if (apiKeyBelongsToOtherProject) {
+        domainOk = false;
+        steps[3] = {
+          ...steps[3],
+          status: 'fail',
+          detail: `مفتاح «apiKey» لا يتبع للمشروع (${payload.projectId}) — تأكد من مطابقة apiKey مع projectId لنفس المشروع.`,
+        };
+      } else if (isHostAllowed) {
         domainOk = true;
         steps[3] = {
           ...steps[3],
@@ -725,68 +680,241 @@ export async function runSovereignPreFlightChecks(
         };
       }
 
-      // Probe Google Sign-In provider status using createAuthUri (best-effort; never requires login)
-      try {
-        const probeResp = await fetch(
-          `https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${encodeURIComponent(
-            payload.apiKey
-          )}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              identifier: 'google-provider-check@gmail.com',
-              continueUri:
-                typeof window !== 'undefined' ? window.location.origin : 'https://localhost',
-            }),
-          }
-        );
-        const probeJson = (await probeResp.json().catch(() => ({}))) as {
-          error?: { message?: string };
+      // Probe Google Sign-In provider status (best-effort, never requires login)
+      if (apiKeyBelongsToOtherProject) {
+        authOk = false;
+        steps[2] = {
+          ...steps[2],
+          status: 'fail',
+          detail: `مفتاح «apiKey» تابع لمشروع آخر ولا يطابق projectId (${payload.projectId}).`,
         };
-        const probeErr = String(probeJson.error?.message ?? '');
-        if (probeErr.includes('OPERATION_NOT_ALLOWED')) {
+      } else {
+        try {
+          const probeResp = await fetchWithTimeout(
+            `https://identitytoolkit.googleapis.com/v1/accounts:createAuthUri?key=${encodeURIComponent(
+              payload.apiKey
+            )}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                identifier: 'google-provider-check@gmail.com',
+                continueUri:
+                  typeof window !== 'undefined' ? window.location.origin : 'https://localhost',
+              }),
+            }
+          );
+          const probeJson = (await probeResp.json().catch(() => ({}))) as {
+            error?: { message?: string };
+          };
+          const probeErr = String(probeJson.error?.message ?? '').toUpperCase();
+          if (probeErr.includes('OPERATION_NOT_ALLOWED')) {
+            authOk = false;
+            steps[2] = {
+              ...steps[2],
+              status: 'fail',
+              detail:
+                'مزوّد تسجيل الدخول بحساب Google غير مفعّل في هذا المشروع. افتح Authentication ← Sign-in method ← Google ← Enable.',
+            };
+          } else if (probeErr.includes('API_KEY_INVALID') || probeErr.includes('INVALID_API_KEY')) {
+            authOk = false;
+            steps[2] = {
+              ...steps[2],
+              status: 'fail',
+              detail: 'مفتاح «apiKey» غير صالح لخدمة Firebase Authentication.',
+            };
+          } else {
+            authOk = true;
+            steps[2] = {
+              ...steps[2],
+              status: 'pass',
+              detail:
+                'خدمة Firebase Authentication مفعّلة على المشروع وجاهزة لتسجيل الدخول بحساب Google.',
+            };
+          }
+        } catch {
           authOk = false;
           steps[2] = {
             ...steps[2],
             status: 'fail',
-            detail:
-              'مزوّد تسجيل الدخول بحساب Google غير مفعّل في هذا المشروع. افتح Authentication ← Sign-in method ← Google ← Enable.',
-          };
-        } else {
-          authOk = true;
-          steps[2] = {
-            ...steps[2],
-            status: 'pass',
-            detail:
-              'خدمة Firebase Authentication مفعّلة على المشروع (تأكد أن مزوّد Google في وضع Enabled).',
+            detail: 'فشل الاتصال بالشبكة أثناء فحص مزوّد Google. تحقق من الإنترنت وأعد المحاولة.',
           };
         }
-      } catch {
-        authOk = true;
-        steps[2] = {
-          ...steps[2],
-          status: 'pass',
-          detail:
-            'خدمة Firebase Authentication مفعّلة على المشروع (تأكد من تفعيل مزوّد Google في Sign-in method).',
-        };
       }
     }
   } catch {
-    authOk = true;
-    domainOk = true;
+    authNetworkFailed = true;
     steps[2] = {
       ...steps[2],
-      status: 'warn',
-      detail: 'تعذر فحص مزوّد Google عن بُعد بسبب قيود الشبكة. تأكد من تفعيله في Firebase Console.',
+      status: 'fail',
+      detail: 'فشل الاتصال بالشبكة أثناء التواصل مع خوادم Firebase Authentication. تحقق من اتصالك بالإنترنت.',
     };
     steps[3] = {
       ...steps[3],
-      status: 'warn',
-      detail: currentHost
-        ? `تأكد من إضافة النطاق (${currentHost}) في Authorized domains داخل Firebase Console.`
-        : 'تأكد من إعداد Authorized domains.',
+      status: 'fail',
+      detail: 'تعذر فحص Authorized Domains بسبب انقطاع الاتصال بالشبكة.',
     };
+  }
+
+  // Probe B: Fast Firestore REST API check (strictly distinguishes non-existent project / invalid apiKey / missing DB / open rules / active rules / genuine network failure)
+  if (apiKeyInvalid) {
+    steps[1] = {
+      ...steps[1],
+      status: 'fail',
+      detail: `المشروع (${payload.projectId}) غير موجود أو أن مفتاح «apiKey» غير صالح ولا يتبع له.`,
+    };
+    rulesStatus = 'fail';
+    rulesDetail = `تعذر التحقق من قواعد الأمان لأن المشروع (${payload.projectId}) غير موجود أو مفتاح apiKey غير صالح.`;
+  } else if (apiKeyBelongsToOtherProject) {
+    steps[1] = {
+      ...steps[1],
+      status: 'fail',
+      detail: `مفتاح «apiKey» المدخل لا يتبع للمشروع (${payload.projectId}). تأكد من نسخ كامل إعدادات نفس المشروع.`,
+    };
+    rulesStatus = 'fail';
+    rulesDetail = 'صحّح مطابقة apiKey مع projectId أولاً للتحقق من قواعد الأمان.';
+  } else {
+    try {
+      const firestoreUrl = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+        payload.projectId
+      )}/databases/${encodeURIComponent(dbId)}/documents/system/healthcheck?key=${encodeURIComponent(
+        payload.apiKey
+      )}`;
+      const fsResp = await fetchWithTimeout(firestoreUrl);
+      const fsJson = (await fsResp.json().catch(() => ({}))) as {
+        error?: { code?: number; status?: string; message?: string };
+      };
+      const fsErrMsg = String(fsJson.error?.message ?? '');
+      const fsErrLower = fsErrMsg.toLowerCase();
+      const fsErrStatus = String(fsJson.error?.status ?? '').toUpperCase();
+
+      if (fsResp.ok) {
+        // HTTP 200 without auth => Firestore exists, BUT Security Rules are wide open (Test Mode)
+        firestoreOk = true;
+        steps[1] = {
+          ...steps[1],
+          status: 'pass',
+          detail: `تم العثور على قاعدة Firestore في المشروع (${payload.projectId}) والاتصال بها بنجاح.`,
+        };
+        rulesStatus = 'fail';
+        rulesDetail =
+          'قاعدة البيانات مفتوحة حالياً للقراءة بدون تسجيل دخول (وضع الاختبار). يجب نسخ ونشر قواعد firestore.rules أعلاه أولاً.';
+      } else if (fsResp.status === 404 || fsErrStatus === 'NOT_FOUND') {
+        if (
+          fsErrLower.includes('project') &&
+          (fsErrLower.includes('does not exist') || fsErrLower.includes('not found'))
+        ) {
+          firestoreOk = false;
+          steps[1] = {
+            ...steps[1],
+            status: 'fail',
+            detail: `المشروع (${payload.projectId}) غير موجود في Firebase. تأكد من كتابة projectId الصحيح.`,
+          };
+          rulesStatus = 'fail';
+          rulesDetail = `المشروع (${payload.projectId}) غير موجود — لا يمكن التحقق من قواعد الأمان.`;
+        } else if (
+          fsErrLower.includes('database') &&
+          (fsErrLower.includes('does not exist') || fsErrLower.includes('not found'))
+        ) {
+          firestoreOk = false;
+          steps[1] = {
+            ...steps[1],
+            status: 'fail',
+            detail: `المشروع (${payload.projectId}) موجود ولكن قاعدة بيانات Firestore (${dbId}) غير مُنشأة بعد. أنشئ قاعدة Firestore داخل Firebase Console أولاً.`,
+          };
+          rulesStatus = 'fail';
+          rulesDetail = 'لا يمكن التحقق من قواعد الأمان قبل إنشاء قاعدة Firestore.';
+        } else {
+          // Document "system/healthcheck" not found => unauthenticated read PASSED rules => Test Mode / Open Rules!
+          firestoreOk = true;
+          steps[1] = {
+            ...steps[1],
+            status: 'pass',
+            detail: `تم الاتصال بنجاح بقاعدة Firestore في المشروع (${payload.projectId}).`,
+          };
+          rulesStatus = 'fail';
+          rulesDetail =
+            'قاعدة البيانات مفتوحة حالياً للقراءة بدون تسجيل دخول (وضع الاختبار). يجب نسخ ونشر قواعد firestore.rules أعلاه قبل البدء.';
+        }
+      } else if (fsResp.status === 403 || fsErrStatus === 'PERMISSION_DENIED') {
+        if (
+          fsErrLower.includes('api key') ||
+          fsErrLower.includes('api_key') ||
+          fsErrLower.includes('consumer') ||
+          fsErrLower.includes('does not match')
+        ) {
+          firestoreOk = false;
+          steps[1] = {
+            ...steps[1],
+            status: 'fail',
+            detail: `المشروع (${payload.projectId}) غير موجود أو أن مفتاح «apiKey» لا يتبع له.`,
+          };
+          rulesStatus = 'fail';
+          rulesDetail = 'تحقق من مطابقة projectId و apiKey أولاً.';
+        } else if (
+          fsErrLower.includes('has not been used') ||
+          fsErrLower.includes('disabled') ||
+          fsErrLower.includes('firestore api')
+        ) {
+          firestoreOk = false;
+          steps[1] = {
+            ...steps[1],
+            status: 'fail',
+            detail: `خدمة Cloud Firestore غير مفعّلة في المشروع (${payload.projectId}). فعّل Firestore من Firebase Console أولاً.`,
+          };
+          rulesStatus = 'fail';
+          rulesDetail = 'فعّل قاعدة بيانات Firestore أولاً ثم انشر قواعد الأمان.';
+        } else if (fsErrLower.includes('project') && fsErrLower.includes('not found')) {
+          firestoreOk = false;
+          steps[1] = {
+            ...steps[1],
+            status: 'fail',
+            detail: `المشروع (${payload.projectId}) غير موجود في Firebase.`,
+          };
+          rulesStatus = 'fail';
+          rulesDetail = 'المشروع غير موجود.';
+        } else {
+          // Standard Firestore Security Rules denial ("Missing or insufficient permissions.") => DB exists AND rules are active!
+          firestoreOk = true;
+          steps[1] = {
+            ...steps[1],
+            status: 'pass',
+            detail: `قاعدة Firestore في المشروع (${payload.projectId}) موجودة ونشطة.`,
+          };
+          rulesStatus = 'pass';
+          rulesDetail = 'قواعد الأمان منشورة وتمنع الوصول غير المصرح به (Default-Deny نشط).';
+        }
+      } else if (fsResp.status === 400 || fsErrStatus === 'INVALID_ARGUMENT') {
+        firestoreOk = false;
+        steps[1] = {
+          ...steps[1],
+          status: 'fail',
+          detail: `المشروع (${payload.projectId}) غير موجود أو أن مفتاح «apiKey» غير صالح لهذا المشروع.`,
+        };
+        rulesStatus = 'fail';
+        rulesDetail = 'صحّح projectId و apiKey أولاً.';
+      } else {
+        firestoreOk = false;
+        steps[1] = {
+          ...steps[1],
+          status: 'fail',
+          detail: `المشروع (${payload.projectId}) غير متاح أو رفض الاتصال (${fsResp.status}${fsErrMsg ? ` — ${fsErrMsg}` : ''}).`,
+        };
+        rulesStatus = 'fail';
+        rulesDetail = 'تعذر التحقق من قواعد الأمان.';
+      }
+    } catch {
+      firestoreOk = false;
+      steps[1] = {
+        ...steps[1],
+        status: 'fail',
+        detail: authNetworkFailed
+          ? 'فشل الاتصال بالشبكة — تعذر الوصول إلى خوادم Firebase. تأكد من اتصالك بالإنترنت ثم أعد المحاولة.'
+          : 'فشل الاتصال بالشبكة أثناء فحص قاعدة بيانات Firestore. تحقق من اتصالك بالإنترنت وأعد المحاولة.',
+      };
+      rulesStatus = 'fail';
+      rulesDetail = 'تعذر التحقق من قواعد الأمان بسبب فشل الاتصال بالشبكة.';
+    }
   }
 
   steps[4] = {
@@ -795,8 +923,14 @@ export async function runSovereignPreFlightChecks(
     detail: rulesDetail,
   };
 
-  const allPassed = firestoreOk && authOk && domainOk && rulesStatus === 'pass';
-  const firstFail = steps.find((s) => s.status === 'fail');
+  // STRICT: ALL 5 steps MUST pass ('pass') — no 'warn' or partial pass allowed
+  const allPassed =
+    firestoreOk &&
+    authOk &&
+    domainOk &&
+    rulesStatus === 'pass' &&
+    steps.every((s) => s.status === 'pass');
+  const firstFail = steps.find((s) => s.status !== 'pass');
 
   return {
     ok: allPassed,

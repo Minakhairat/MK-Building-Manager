@@ -43,6 +43,7 @@ import {
   createSparkBuildingWorkspace,
   sparkPreviewInvite,
   sparkRedeemInvite,
+  type InviteValidationReason,
   type SovereignFirebaseConfig,
   type SparkInvitePreview,
 } from '../services/sparkWorkspaceService';
@@ -71,6 +72,7 @@ import {
 
 export const BuildingOnboardingWizardScreen: React.FC<{
   liveHubUser?: HubUserProfile | null;
+  isDemoReadOnly?: boolean;
   existingBuildingNames?: string[];
   initialSovereignPayload?: SovereignDeliveryPayload | null;
   initialSovereignError?: string | null;
@@ -88,6 +90,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
   onNavigate: (screen: ScreenId) => void;
 }> = ({
   liveHubUser,
+  isDemoReadOnly = false,
   existingBuildingNames = [],
   initialSovereignPayload = null,
   initialSovereignError = null,
@@ -208,7 +211,15 @@ export const BuildingOnboardingWizardScreen: React.FC<{
 
   const canProceedStep2 = ackOwnerDb && ackZeroPlatformAccess && ackIndependentBilling;
 
+  const allFivePreflightPassed = Boolean(
+    preflightReport &&
+      preflightReport.ok &&
+      preflightReport.steps.length === 5 &&
+      preflightReport.steps.every((s) => s.status === 'pass')
+  );
+
   const handleTestSovereignConfig = async () => {
+    if (isDemoReadOnly) return;
     setWizardError(null);
     setSovereignInputError(null);
     setPreflightReport(null);
@@ -286,6 +297,10 @@ export const BuildingOnboardingWizardScreen: React.FC<{
   const handleInstantSparkCreate = async (sovereignOverride?: SovereignFirebaseConfig | null) => {
     setWizardError(null);
     if (mode === 'client-sovereign') {
+      if (isDemoReadOnly) {
+        setWizardError('لوحة ربط مشروع العميل متاحة للقراءة فقط في وضع العرض التجريبي.');
+        return;
+      }
       if (!sovereignOverride) {
         const decoded = decodeSovereignInput(sovereignInput);
         if (!decoded.ok) {
@@ -295,28 +310,19 @@ export const BuildingOnboardingWizardScreen: React.FC<{
           return;
         }
         setParsedSovereign(decoded.payload);
-        // Enforce all 5 pre-flight checks BEFORE proceeding to login/creation
-        if (!preflightReport || !preflightReport.ok) {
-          setSovereignChecking(true);
-          try {
-            const report = await runSovereignPreFlightChecks(sovereignInput);
-            setPreflightReport(report);
-            if (!report.ok) {
-              const errMsg =
-                report.error ??
-                'تعذر اجتياز فحص جاهزية المشروع (الخطوات الخمس). راجع الخطوات المعلّمة بالأحمر أعلاه قبل المتابعة.';
-              setSovereignInputError(errMsg);
-              setWizardError(errMsg);
-              return;
-            }
-          } finally {
-            setSovereignChecking(false);
-          }
+        // Hard guard: ZERO writes to client project unless ALL 5 pre-flight steps strictly passed
+        if (!allFivePreflightPassed) {
+          const errMsg =
+            preflightReport?.error ??
+            'يجب نجاح جميع خطوات الفحص الخمس قبل إنشاء العمارة أو الكتابة في مشروع العميل.';
+          setSovereignInputError(errMsg);
+          setWizardError(errMsg);
+          return;
         }
       }
       if (!liveHubUser) {
         setWizardError(
-          'أنت في وضع المعاينة (للقراءة فقط). لحفظ وربط مشروع Firebase الخاص بالعميل فعليًا، سجّل الدخول بحساب Google من شاشة التشغيل الحي.'
+          'لإنشاء العمارة داخل مشروع العميل بعد نجاح الفحص، يرجى تسجيل الدخول بحساب Google من شاشة التشغيل الحي أولاً.'
         );
         return;
       }
@@ -699,16 +705,16 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                     </p>
                   </div>
                 </div>
-                {!liveHubUser && (
+                {isDemoReadOnly && (
                   <span className="text-[11px] font-semibold px-2.5 py-1 rounded-md bg-amber-50 text-amber-900 border border-amber-200">
-                    وضع المعاينة — للعرض والقراءة فقط
+                    متاح للقراءة فقط في وضع العرض التجريبي
                   </span>
                 )}
               </div>
 
-              {!liveHubUser && (
-                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-950 leading-relaxed">
-                  أنت تستعرض لوحة الربط في وضع المعاينة للقراءة فقط. تبقى بيانات المبنى في التشغيل الفعلي داخل مشروع Firebase الخاص بالعميل وحده. يمكنك نسخ وتنزيل قواعد الأمان وفحص صيغة الإعدادات الآن، ولإتمام الربط والحفظ سجّل الدخول بحساب Google من شاشة التشغيل الحي.
+              {isDemoReadOnly && (
+                <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-950 leading-relaxed font-medium">
+                  متاح للقراءة فقط في وضع العرض التجريبي — وتبقى بيانات المبنى في التشغيل الفعلي محفوظة بالكامل داخل مشروع Firebase الخاص بالعميل وحده. تم تعطيل الإدخال وأزرار الفحص والربط والإنشاء في وضع المعاينة.
                 </div>
               )}
 
@@ -728,7 +734,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                   </p>
                 </div>
 
-                {sovereignInputError && (
+                {sovereignInputError && !isDemoReadOnly && (
                   <div className="p-3 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-900 flex items-start gap-2">
                     <AlertTriangle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
                     <span className="leading-relaxed font-medium">{sovereignInputError}</span>
@@ -738,8 +744,11 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                 <textarea
                   dir="ltr"
                   rows={3}
+                  disabled={isDemoReadOnly}
+                  readOnly={isDemoReadOnly}
                   value={sovereignInput}
                   onChange={(e) => {
+                    if (isDemoReadOnly) return;
                     const nextVal = e.target.value;
                     setSovereignInput(nextVal);
                     setPreflightReport(null);
@@ -757,18 +766,26 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                       setSovereignInputError(check.error);
                     }
                   }}
-                  placeholder='MKC-... أو https://.../?cfg=MKC-... أو {"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'
-                  className={`w-full px-3 py-2.5 bg-white border rounded-lg font-mono-num text-xs ${
-                    sovereignInputError ? 'border-rose-400 bg-rose-50/30' : 'border-slate-200'
+                  placeholder={
+                    isDemoReadOnly
+                      ? 'متاح للقراءة فقط في وضع العرض التجريبي'
+                      : 'MKC-... أو https://.../?cfg=MKC-... أو {"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'
+                  }
+                  className={`w-full px-3 py-2.5 border rounded-lg font-mono-num text-xs ${
+                    isDemoReadOnly
+                      ? 'bg-slate-100 text-slate-400 border-slate-200 cursor-not-allowed'
+                      : sovereignInputError
+                        ? 'bg-rose-50/30 border-rose-400'
+                        : 'bg-white border-slate-200'
                   }`}
                 />
 
                 <div className="flex flex-wrap items-center gap-2">
                   <button
                     type="button"
-                    disabled={sovereignChecking}
+                    disabled={isDemoReadOnly || sovereignChecking || !sovereignInput.trim()}
                     onClick={() => void handleTestSovereignConfig()}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 bg-slate-900 text-white text-xs font-semibold rounded-lg hover:bg-slate-800 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${sovereignChecking ? 'animate-spin' : ''}`} />
                     <span>
@@ -777,10 +794,11 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                         : 'فحص الإعدادات والاتصال قبل الدخول'}
                     </span>
                   </button>
-                  {parsedSovereign && (
+                  {parsedSovereign && !isDemoReadOnly && (
                     <>
                       <button
                         type="button"
+                        disabled={isDemoReadOnly}
                         onClick={async () => {
                           const code = encodeSovereignDeliveryCode({
                             ...parsedSovereign,
@@ -792,13 +810,14 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                             setTimeout(() => setCopiedDelivery(null), 2000);
                           }
                         }}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-slate-200 text-slate-700 text-xs font-semibold rounded-lg hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <Copy className="w-3.5 h-3.5" />
                         <span>{copiedDelivery === 'code' ? 'تم نسخ كود التسليم' : 'نسخ كود التسليم (MKC)'}</span>
                       </button>
                       <button
                         type="button"
+                        disabled={isDemoReadOnly}
                         onClick={async () => {
                           const url = buildSovereignSetupUrl({
                             ...parsedSovereign,
@@ -810,7 +829,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                             setTimeout(() => setCopiedDelivery(null), 2000);
                           }
                         }}
-                        className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-teal-300 text-teal-800 text-xs font-semibold rounded-lg hover:bg-teal-50"
+                        className="inline-flex items-center gap-1.5 px-3 py-2 bg-white border border-teal-300 text-teal-800 text-xs font-semibold rounded-lg hover:bg-teal-50 disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         <Link2 className="w-3.5 h-3.5" />
                         <span>{copiedDelivery === 'url' ? 'تم نسخ رابط التسليم' : 'نسخ رابط الإعداد للعميل'}</span>
@@ -820,7 +839,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                 </div>
 
                 {/* 5-step Pre-Login Verification Checklist */}
-                {preflightReport && (
+                {preflightReport && !isDemoReadOnly && (
                   <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 overflow-hidden">
                     {preflightReport.steps.map((s) => (
                       <div
@@ -854,7 +873,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                 )}
               </div>
 
-              {savedSovereignProjects.length > 0 && (
+              {savedSovereignProjects.length > 0 && !isDemoReadOnly && (
                 <div className="pt-2 border-t border-teal-200/70 space-y-2">
                   <div className="text-[11px] font-semibold text-slate-700">
                     مشاريع Firebase المحفوظة لحسابك:
@@ -872,6 +891,7 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                         <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
+                            disabled={isDemoReadOnly}
                             onClick={() => {
                               const payload: SovereignDeliveryPayload = {
                                 v: 1,
@@ -881,23 +901,25 @@ export const BuildingOnboardingWizardScreen: React.FC<{
                               };
                               setParsedSovereign(payload);
                               setSovereignInput(encodeSovereignDeliveryCode(payload));
+                              setPreflightReport(null);
                               setSovereignInputError(null);
                               if (!name.trim()) setName(proj.buildingName);
                             }}
-                            className="px-2.5 py-1 bg-teal-50 border border-teal-200 text-teal-800 rounded-md font-semibold"
+                            className="px-2.5 py-1 bg-teal-50 border border-teal-200 text-teal-800 rounded-md font-semibold disabled:opacity-40"
                           >
                             اختيار
                           </button>
                           {liveHubUser?.uid && (
                             <button
                               type="button"
+                              disabled={isDemoReadOnly}
                               onClick={async () => {
                                 await removeUserSovereignProject(liveHubUser.uid, proj.projectId);
                                 setSavedSovereignProjects((prev) =>
                                   prev.filter((p) => p.projectId !== proj.projectId)
                                 );
                               }}
-                              className="p-1 text-slate-400 hover:text-rose-700"
+                              className="p-1 text-slate-400 hover:text-rose-700 disabled:opacity-40"
                               title="فصل المشروع"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -922,9 +944,20 @@ export const BuildingOnboardingWizardScreen: React.FC<{
             {mode === 'spark-live' || mode === 'client-sovereign' ? (
               <button
                 type="button"
-                disabled={wizardBusy}
+                disabled={
+                  wizardBusy ||
+                  (mode === 'client-sovereign' &&
+                    (isDemoReadOnly || sovereignChecking || !allFivePreflightPassed || !liveHubUser))
+                }
+                title={
+                  mode === 'client-sovereign' && isDemoReadOnly
+                    ? 'متاح للقراءة فقط في وضع العرض التجريبي'
+                    : mode === 'client-sovereign' && !allFivePreflightPassed
+                      ? 'يجب اجتياز خطوات الفحص الخمس بنجاح أولاً قبل إنشاء العمارة داخل مشروع العميل'
+                      : undefined
+                }
                 onClick={() => void handleInstantSparkCreate()}
-                className="inline-flex items-center gap-2 px-5 py-2.5 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800 disabled:opacity-40"
+                className="inline-flex items-center gap-2 px-5 py-2.5 bg-teal-700 text-white text-sm font-semibold rounded-lg hover:bg-teal-800 disabled:bg-slate-300 disabled:text-slate-500 disabled:cursor-not-allowed"
               >
                 <span>
                   {wizardBusy
@@ -1234,6 +1267,7 @@ export const JoinBuildingScreen: React.FC<{
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [fieldErrors, setFieldErrors] = useState<{ fullName?: string; inviteCode?: string }>({});
   const [livePreview, setLivePreview] = useState<SparkInvitePreview | null>(null);
+  const [previewReason, setPreviewReason] = useState<InviteValidationReason | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
 
@@ -1260,10 +1294,10 @@ export const JoinBuildingScreen: React.FC<{
 
   // Always bind fullName to the real signed-in Google account name (never invite note text)
   useEffect(() => {
-    if (liveHubUser?.displayName) {
-      setFullName(liveHubUser.displayName);
+    if (liveHubUser?.displayName || liveHubUser?.email) {
+      setFullName(liveHubUser.displayName?.trim() || liveHubUser.email?.trim() || '');
     }
-  }, [liveHubUser?.uid, liveHubUser?.displayName]);
+  }, [liveHubUser?.uid, liveHubUser?.displayName, liveHubUser?.email]);
 
   const isConsumedInSession = (codeUpper: string): boolean => {
     try {
@@ -1296,12 +1330,22 @@ export const JoinBuildingScreen: React.FC<{
 
   const normalizedBuildingId = buildingIdInput.trim().toUpperCase();
   const normalizedInviteCode = inviteCode.trim().toUpperCase();
-  const isLiveBuildingTarget = /^BLD-[A-Z0-9_-]+$/.test(normalizedBuildingId);
+  const isLiveBuildingTarget =
+    /^BLD-[A-Z0-9_-]+$/.test(normalizedBuildingId) ||
+    (normalizedBuildingId.length >= 3 && !buildings.some((b) => b.id.toUpperCase() === normalizedBuildingId));
 
-  // Section 0.1: Automatically preview live invite details (building name, unit, role, validity)
+  // Verify building existence and invite validity IMMEDIATELY BEFORE any Google sign-in
   useEffect(() => {
-    if (!liveHubUser || !isLiveBuildingTarget || normalizedInviteCode.length < 4) {
+    if (initialSovereignError) {
       setLivePreview(null);
+      setPreviewReason(null);
+      setPreviewError(null);
+      setPreviewLoading(false);
+      return;
+    }
+    if (!isLiveBuildingTarget || normalizedInviteCode.length < 4) {
+      setLivePreview(null);
+      setPreviewReason(null);
       setPreviewError(null);
       setPreviewLoading(false);
       return;
@@ -1309,6 +1353,8 @@ export const JoinBuildingScreen: React.FC<{
     let cancelled = false;
     setPreviewLoading(true);
     setPreviewError(null);
+    setPreviewReason(null);
+    setLivePreview(null);
     const timer = setTimeout(() => {
       void sparkPreviewInvite({
         buildingId: normalizedBuildingId,
@@ -1317,22 +1363,30 @@ export const JoinBuildingScreen: React.FC<{
       }).then((res) => {
         if (cancelled) return;
         setPreviewLoading(false);
+        setPreviewReason(res.reason);
         if (res.ok) {
           setLivePreview(res.preview);
           setPreviewError(null);
         } else {
-          setLivePreview(null);
+          setLivePreview(res.preview ?? null);
           setPreviewError(res.error);
         }
       });
-    }, 250);
+    }, 150);
     return () => {
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [liveHubUser, isLiveBuildingTarget, normalizedBuildingId, normalizedInviteCode, effectiveSovereignConfig]);
+  }, [
+    liveHubUser?.uid,
+    initialSovereignError,
+    isLiveBuildingTarget,
+    normalizedBuildingId,
+    normalizedInviteCode,
+    effectiveSovereignConfig,
+  ]);
 
-  // Local preview for Demo invites (when not targeting a live BLD-... building)
+  // Local preview for Demo invites (when not targeting a live building)
   const demoPreview = useMemo(() => {
     if (isLiveBuildingTarget || !normalizedInviteCode) return null;
     const found = allInvites.find((item) => item.invite.code.toUpperCase() === normalizedInviteCode);
@@ -1386,8 +1440,9 @@ export const JoinBuildingScreen: React.FC<{
       setBusy(true);
       try {
         const targetId = normalizedBuildingId;
+        // Strictly store the joined Google account's displayName (falling back to email) — NEVER invite note
         const resolvedMemberName =
-          liveHubUser.displayName?.trim() || cleanedName || liveHubUser.email || 'عضو';
+          liveHubUser.displayName?.trim() || liveHubUser.email?.trim() || cleanedName || 'عضو';
         const sparkRes = await sparkRedeemInvite({
           buildingId: targetId,
           inviteCode: cleaned,
@@ -1503,9 +1558,17 @@ export const JoinBuildingScreen: React.FC<{
     });
   };
 
-  const displayedError = initialSovereignError ?? error ?? liveError;
+  const liveVerificationPassed = isLiveBuildingTarget && previewReason === 'valid' && Boolean(livePreview);
+  const liveVerificationFailed =
+    isLiveBuildingTarget &&
+    !previewLoading &&
+    previewReason !== null &&
+    previewReason !== 'valid';
+  const displayedError = initialSovereignError ?? error ?? liveError ?? (liveVerificationFailed ? previewError : null);
   const inviteBlocked =
     Boolean(initialSovereignError) ||
+    previewLoading ||
+    liveVerificationFailed ||
     (livePreview && !livePreview.alreadyMember && livePreview.status !== 'active') ||
     (demoPreview && demoPreview.status !== 'active');
 
@@ -1538,30 +1601,37 @@ export const JoinBuildingScreen: React.FC<{
         )}
 
         {displayedError && (
-          <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs font-medium text-rose-800">
-            {displayedError}
+          <div className="p-3.5 bg-rose-50 border border-rose-200 rounded-xl text-xs font-medium text-rose-900 flex items-start gap-2">
+            <XCircle className="w-4 h-4 text-rose-700 shrink-0 mt-0.5" />
+            <span className="leading-relaxed">{displayedError}</span>
           </div>
         )}
 
-        {initialInviteCode && !livePreview && !previewError && (
-          <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl text-xs text-teal-900 flex items-center gap-2">
-            <QrCode className="w-4 h-4 text-teal-700 shrink-0" />
-            <span>
-              تمت قراءة رابط الدعوة تلقائياً
-              {initialSovereignPayload?.buildingName
-                ? ` لعمارة «${initialSovereignPayload.buildingName}» (قاعدة بيانات مستقلة)`
-                : ''}
-              {!liveHubUser && isLiveBuildingTarget
-                ? ' — سجّل الدخول بحساب جوجل لعرض تفاصيل الوحدة وإتمام الانضمام.'
-                : ' — أدخل اسمك الكامل واضغط «انضمام إلى العمارة».'}
-            </span>
-          </div>
-        )}
+        {/* ONLY show "تمت قراءة رابط الدعوة" AFTER building & invite code verification strictly succeeds */}
+        {initialInviteCode &&
+          !previewLoading &&
+          !displayedError &&
+          (liveVerificationPassed || (!isLiveBuildingTarget && demoPreview?.status === 'active')) && (
+            <div className="p-3 bg-teal-50 border border-teal-200 rounded-xl text-xs text-teal-900 flex items-center gap-2">
+              <QrCode className="w-4 h-4 text-teal-700 shrink-0" />
+              <span>
+                تمت قراءة رابط الدعوة والتحقق من صلاحيته بنجاح
+                {livePreview?.buildingName
+                  ? ` لعمارة «${livePreview.buildingName}»`
+                  : initialSovereignPayload?.buildingName
+                    ? ` لعمارة «${initialSovereignPayload.buildingName}»`
+                    : ''}
+                {!liveHubUser && isLiveBuildingTarget
+                  ? ' — سجّل الدخول بحساب جوجل لإتمام الانضمام.'
+                  : ' — راجع تفاصيل الوحدة واضغط «انضمام إلى العمارة».'}
+              </span>
+            </div>
+          )}
 
-        {!liveHubUser && isLiveBuildingTarget && !initialSovereignError && (
+        {!liveHubUser && isLiveBuildingTarget && liveVerificationPassed && !initialSovereignError && (
           <div className="p-4 bg-amber-50 border border-amber-200 rounded-xl space-y-3">
             <div className="text-xs font-semibold text-amber-950 leading-relaxed">
-              لإتمام الانضمام إلى هذه العمارة الحقيقية وربط حسابك بوحدتك، يرجى تسجيل الدخول بحساب جوجل أولاً:
+              لإتمام الانضمام إلى عمارة «{livePreview?.buildingName}» وربط حسابك بوحدتك ({livePreview?.unitCode})، سجّل الدخول بحساب جوجل:
             </div>
             <button
               type="button"
@@ -1585,11 +1655,11 @@ export const JoinBuildingScreen: React.FC<{
           </div>
         )}
 
-        {/* Section 0.1: Direct Invite Preview Card (Building Name + Unit + Role + Validity) */}
+        {/* Pre-login Invite Verification Status */}
         {previewLoading && (
           <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 flex items-center gap-2">
             <RefreshCw className="w-3.5 h-3.5 animate-spin text-teal-700 shrink-0" />
-            <span>جارٍ التحقق من تفاصيل الدعوة واسم العمارة والوحدة...</span>
+            <span>جارٍ التحقق من وجود العمارة وصلاحية كود الدعوة...</span>
           </div>
         )}
 

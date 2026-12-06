@@ -319,6 +319,7 @@ export const App: React.FC = () => {
   );
   const [pendingSovereignRaw, setPendingSovereignRaw] = useState<string>(initialSovereignRaw);
   const [wizardStandalone, setWizardStandalone] = useState<boolean>(hasInitialCfgParam);
+  const [wizardDemoReadOnly, setWizardDemoReadOnly] = useState<boolean>(false);
   const [joinedDemoScope, setJoinedDemoScope] = useState<{
     buildingId: string;
     ownerId?: string;
@@ -829,6 +830,40 @@ export const App: React.FC = () => {
   };
 
   const actorName = joinedDemoScope?.fullName || hubUser?.displayName || activeRole;
+
+  // Dual-control self-unit protection: resolve the actor's owned personId across ALL roles (including President & Treasurer)
+  const actorOwnedPersonId = useMemo<string | undefined>(() => {
+    if (scopedOwnerId) return scopedOwnerId;
+    const emailLower = hubUser?.email?.trim().toLowerCase() ?? '';
+    if (emailLower) {
+      const byEmail = activeBuilding.people.find(
+        (p) => p.email?.trim().toLowerCase() === emailLower
+      );
+      if (byEmail) return byEmail.id;
+    }
+    const unitSummaryLower = liveMemberUnitSummary.trim().toLowerCase();
+    if (isLiveMode && unitSummaryLower) {
+      const matchedUnit = activeBuilding.units.find(
+        (u) =>
+          u.code.trim().toLowerCase() === unitSummaryLower ||
+          u.id.trim().toLowerCase() === unitSummaryLower
+      );
+      if (matchedUnit?.ownerId) return matchedUnit.ownerId;
+    }
+    const normalizedName = actorName.trim().toLowerCase();
+    if (
+      normalizedName &&
+      normalizedName !== 'رئيس اتحاد الملاك' &&
+      normalizedName !== 'أمين الصندوق' &&
+      normalizedName !== 'عضو مجلس إدارة'
+    ) {
+      const byName = activeBuilding.people.find(
+        (p) => p.name.trim().toLowerCase() === normalizedName
+      );
+      if (byName) return byName.id;
+    }
+    return undefined;
+  }, [scopedOwnerId, hubUser?.email, activeBuilding, liveMemberUnitSummary, isLiveMode, actorName]);
 
   // B3: New buildings start completely clean with zero pre-seeded units, people, charges, or balances
   const handleAddBuildingDemo = (payload: {
@@ -1415,7 +1450,7 @@ export const App: React.FC = () => {
       approverRole: activeRole,
       approverUid: currentActorUid,
       approverName: actorName,
-      approverOwnerId: scopedOwnerId,
+      approverOwnerId: actorOwnedPersonId,
     });
     if (!res.ok) return { ok: false, code: res.code, error: res.error };
 
@@ -2463,6 +2498,7 @@ export const App: React.FC = () => {
             // Ignore
           }
           setWizardStandalone(false);
+          setWizardDemoReadOnly(true);
           setIsLiveMode(false);
           setActiveScreen(
             activeRole === 'مالك وحدة' || activeRole === 'مستأجر'
@@ -2470,10 +2506,12 @@ export const App: React.FC = () => {
               : 'dashboard'
           );
         }}
-        onOpenWizard={() => {
+        onOpenWizard={(source) => {
           setJoinedDemoScope(null);
           setActiveRole('رئيس اتحاد الملاك');
-          setWizardStandalone(!hubUser);
+          const fromDemo = source === 'demo';
+          setWizardDemoReadOnly(fromDemo);
+          setWizardStandalone(!hubUser && !fromDemo);
           setActiveScreen('onboarding-wizard');
         }}
         onOpenJoin={() => setActiveScreen('join-building')}
@@ -2511,6 +2549,7 @@ export const App: React.FC = () => {
             </div>
             <BuildingOnboardingWizardScreen
               liveHubUser={hubUser}
+              isDemoReadOnly={wizardDemoReadOnly}
               existingBuildingNames={existingBuildingNames}
               initialSovereignPayload={pendingSovereignPayload}
               initialSovereignError={pendingSovereignError}
@@ -2605,6 +2644,7 @@ export const App: React.FC = () => {
         {activeScreen === 'onboarding-wizard' && (
           <BuildingOnboardingWizardScreen
             liveHubUser={hubUser}
+            isDemoReadOnly={!isLiveMode && (!hubUser || wizardDemoReadOnly)}
             existingBuildingNames={existingBuildingNames}
             initialSovereignPayload={pendingSovereignPayload}
             initialSovereignError={pendingSovereignError}
@@ -2775,7 +2815,7 @@ export const App: React.FC = () => {
             allowedUnitIds={allowedUnitIds}
             currentActorUid={currentActorUid}
             currentActorName={actorName}
-            currentActorOwnerId={scopedOwnerId}
+            currentActorOwnerId={actorOwnedPersonId}
             onApproveSubmissionDemo={handleApproveSubmissionDemo}
             onRejectSubmissionDemo={handleRejectSubmissionDemo}
             onReverseReceipt={handleReverseReceipt}

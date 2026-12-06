@@ -198,9 +198,10 @@ service cloud.firestore {
 
     function isValidWorkspaceMember(data, memberUid) {
       return data.keys().hasAll(['uid', 'name', 'role', 'unitSummary', 'status', 'joinedAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'name', 'email', 'role', 'unitSummary', 'status', 'inviteCode', 'joinedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'name', 'inviteeName', 'email', 'role', 'unitSummary', 'status', 'inviteCode', 'joinedAt', 'updatedAt'])
         && data.uid is string && data.uid == memberUid && isValidId(data.uid)
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('inviteeName' in data) || (data.inviteeName is string && data.inviteeName.size() <= 120))
         && (!('email' in data) || (data.email is string && data.email.size() <= 254))
         && isValidRole(data.role)
         && data.unitSummary is string && data.unitSummary.size() <= 120
@@ -208,6 +209,30 @@ service cloud.firestore {
         && (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() <= 64))
         && data.joinedAt is timestamp
         && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicBuildingLookup(data, buildingId) {
+      return data.keys().hasAll(['buildingId', 'buildingName', 'active'])
+        && data.keys().hasOnly(['buildingId', 'buildingName', 'active', 'updatedAt'])
+        && data.buildingId is string && data.buildingId == buildingId && isValidId(data.buildingId)
+        && data.buildingName is string && data.buildingName.size() >= 2 && data.buildingName.size() <= 140
+        && data.active is bool
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidPublicInviteLookup(data, lookupId) {
+      return data.keys().hasAll(['buildingId', 'buildingName', 'code', 'role', 'unitCode', 'status', 'expiresAt'])
+        && data.keys().hasOnly(['buildingId', 'buildingName', 'code', 'role', 'unitCode', 'status', 'expiresAt', 'updatedAt'])
+        && isValidId(lookupId)
+        && data.buildingId is string && isValidId(data.buildingId)
+        && data.code is string && isValidId(data.code) && data.code.size() >= 4 && data.code.size() <= 64
+        && lookupId == (data.buildingId + '__' + data.code)
+        && data.buildingName is string && data.buildingName.size() >= 2 && data.buildingName.size() <= 140
+        && isValidRole(data.role)
+        && data.unitCode is string && data.unitCode.size() <= 32
+        && data.status is string && data.status.size() <= 16 && (data.status == 'active' || data.status == 'used' || data.status == 'revoked')
+        && data.expiresAt is string && data.expiresAt.size() >= 8 && data.expiresAt.size() <= 40
+        && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
     function isValidLedgerSection(data, buildingId, sectionId) {
@@ -414,11 +439,23 @@ service cloud.firestore {
         allow update: if isValidId(buildingId)
           && isValidId(memberUid)
           && isValidWorkspaceMember(incoming(), memberUid)
-          && isWorkspacePresident(buildingId)
           && incoming().uid == existing().uid
           && incoming().joinedAt == existing().joinedAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'unitSummary', 'name', 'updatedAt']);
+          && (
+            (
+              isWorkspacePresident(buildingId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'status', 'unitSummary', 'name', 'inviteeName', 'updatedAt'])
+            ) ||
+            (
+              isOwner(memberUid)
+              && existing().status == 'active'
+              && incoming().role == existing().role
+              && incoming().status == existing().status
+              && incoming().unitSummary == existing().unitSummary
+              && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'email', 'updatedAt'])
+            )
+          );
         allow delete: if false;
       }
 
@@ -557,7 +594,50 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
-    // --- 4. SERVER-ONLY PAIRING SESSIONS, PROJECT DEDUP LOCKS & HUB AUDIT LOGS ---
+    // --- 4. ZERO-PII PRE-LOGIN INVITE & BUILDING EXISTENCE LOOKUPS (NON-ENUMERABLE) ---
+    match /publicBuildingLookup/{buildingId} {
+      allow list: if false;
+      allow get: if isValidId(buildingId);
+      allow create, update: if isValidId(buildingId)
+        && isVerifiedUser()
+        && isValidPublicBuildingLookup(incoming(), buildingId)
+        && (
+          isWorkspaceBoardOrFinance(buildingId)
+          || (
+            existsAfter(/databases/$(database)/documents/workspaces/$(buildingId))
+            && getAfter(/databases/$(database)/documents/workspaces/$(buildingId)).data.ownerUid == request.auth.uid
+          )
+        );
+      allow delete: if false;
+    }
+
+    match /publicInviteLookup/{lookupId} {
+      allow list: if false;
+      allow get: if isValidId(lookupId);
+      allow create: if isValidId(lookupId)
+        && isVerifiedUser()
+        && isValidPublicInviteLookup(incoming(), lookupId)
+        && isWorkspaceFinanceAdmin(incoming().buildingId);
+      allow update: if isValidId(lookupId)
+        && isVerifiedUser()
+        && isValidPublicInviteLookup(incoming(), lookupId)
+        && incoming().buildingId == existing().buildingId
+        && incoming().code == existing().code
+        && (
+          isWorkspaceFinanceAdmin(existing().buildingId)
+          || (
+            existing().status == 'active'
+            && incoming().status == 'used'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+            && existsAfter(/databases/$(database)/documents/workspaces/$(existing().buildingId)/members/$(request.auth.uid))
+          )
+        );
+      allow delete: if isValidId(lookupId)
+        && isVerifiedUser()
+        && isWorkspacePresident(existing().buildingId);
+    }
+
+    // --- 5. SERVER-ONLY PAIRING SESSIONS, PROJECT DEDUP LOCKS & HUB AUDIT LOGS ---
     match /pairingSessions/{sessionId} {
       allow read, write: if false;
     }

@@ -49,7 +49,7 @@ interface AuthEntryScreenProps {
   onSelectDemoBuilding: (id: string) => void;
   onSelectRole: (role: DemoRole) => void;
   onEnterDemo: () => void;
-  onOpenWizard: () => void;
+  onOpenWizard: (source?: 'live' | 'demo') => void;
   onOpenJoin: () => void;
 }
 
@@ -210,7 +210,7 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                     <div className="grid grid-cols-2 sm:flex sm:items-center gap-2">
                       <button
                         type="button"
-                        onClick={onOpenWizard}
+                        onClick={() => onOpenWizard('live')}
                         className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800"
                       >
                         <Plus className="w-3.5 h-3.5 shrink-0" />
@@ -312,7 +312,7 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                 <div className="flex flex-wrap items-center gap-2.5 pt-1">
                   <button
                     type="button"
-                    onClick={onOpenWizard}
+                    onClick={() => onOpenWizard('live')}
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 bg-teal-700 text-white text-xs font-semibold rounded-lg hover:bg-teal-800"
                   >
                     <Database className="w-4 h-4" />
@@ -365,7 +365,7 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                     </span>
                     <button
                       type="button"
-                      onClick={onOpenWizard}
+                      onClick={() => onOpenWizard('live')}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white border border-teal-300 text-teal-800 text-xs font-semibold rounded-lg hover:bg-teal-50"
                     >
                       <Database className="w-3.5 h-3.5" />
@@ -459,7 +459,7 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
               <div className="grid grid-cols-2 sm:flex sm:items-center gap-2">
                 <button
                   type="button"
-                  onClick={onOpenWizard}
+                  onClick={() => onOpenWizard('demo')}
                   className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[42px] border border-slate-200 bg-white text-slate-800 text-xs font-semibold rounded-lg hover:bg-slate-50"
                 >
                   <Plus className="w-4 h-4 text-teal-700 shrink-0" />
