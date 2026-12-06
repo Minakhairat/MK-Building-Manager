@@ -16,6 +16,8 @@ export interface HubBuildingLink {
   roleHint: string;
   status: 'pending' | 'active' | 'revoked';
   mode?: 'spark-live' | 'sovereign-blaze';
+  sovereignProjectId?: string;
+  sovereignConfig?: PublicFirebaseWebConfig & { firestoreDatabaseId?: string; region?: string };
   linkedAt: string;
 }
 

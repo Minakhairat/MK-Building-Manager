@@ -1049,7 +1049,7 @@ export function approvePaymentSubmission(
       error: 'طلب السداد غير موجود.',
     };
   }
-  if (sub.status !== 'قيد المراجعة') {
+  if (sub.status !== 'قيد المراجعة' && sub.status !== 'بانتظار الاعتماد الثاني') {
     return {
       ok: false,
       code: 'SUBMISSION_ALREADY_PROCESSED',
@@ -1106,6 +1106,64 @@ export function approvePaymentSubmission(
     };
   }
 
+  // Dual-control rule (Section 2.4): payments above dualControlThresholdMinor require
+  // two distinct authorized financial roles (President + Treasurer) and distinct UIDs.
+  const policy = building.expenseApprovalPolicy ?? {
+    enabled: true,
+    dualControlThresholdMinor: 500000,
+  };
+  const requiresDualControl =
+    Boolean(policy.enabled) &&
+    parsedSubAmount.minor > (policy.dualControlThresholdMinor ?? 500000);
+
+  if (requiresDualControl && sub.status === 'قيد المراجعة') {
+    const firstApprovalAt = new Date().toISOString();
+    const auditEvent = makeAuditEvent(
+      payload.issuedBy,
+      'PAYMENT_FIRST_APPROVED',
+      sub.id,
+      `اعتماد مبدئي (خطوة 1 من 2) لطلب السداد ${sub.referenceNumber} بقيمة ${formatMinorEgp(parsedSubAmount.minor, building.currency)} بواسطة ${effectiveRole} — بانتظار الاعتماد الثاني من الدور المخوّل الآخر`
+    );
+
+    return {
+      ok: true,
+      building: {
+        ...building,
+        paymentSubmissions: building.paymentSubmissions.map((s) =>
+          s.id === sub.id
+            ? {
+                ...s,
+                status: 'بانتظار الاعتماد الثاني',
+                firstApprovedByUid: payload.approverUid,
+                firstApprovedByRole: String(effectiveRole),
+                firstApprovedByName: payload.approverName ?? payload.issuedBy,
+                firstApprovedAt: firstApprovalAt,
+              }
+            : s
+        ),
+        auditLog: [auditEvent, ...building.auditLog],
+      },
+    };
+  }
+
+  if (sub.status === 'بانتظار الاعتماد الثاني') {
+    const sameFirstApproverRole =
+      Boolean(sub.firstApprovedByRole) && sub.firstApprovedByRole === String(effectiveRole);
+    const sameFirstApproverUid =
+      Boolean(sub.firstApprovedByUid) &&
+      Boolean(payload.approverUid) &&
+      sub.firstApprovedByUid === payload.approverUid;
+    if (sameFirstApproverRole || sameFirstApproverUid) {
+      const otherRole =
+        effectiveRole === 'رئيس اتحاد الملاك' ? 'أمين الصندوق' : 'رئيس اتحاد الملاك';
+      return {
+        ok: false,
+        code: 'DUAL_CONTROL_VIOLATION',
+        error: `الرقابة المزدوجة: هذا السداد يتجاوز الحد (${formatMinorEgp(policy.dualControlThresholdMinor ?? 500000, building.currency)}). تم الاعتماد الأول بواسطة (${sub.firstApprovedByRole ?? effectiveRole}) ويلزم الاعتماد النهائي من (${otherRole}) بحساب مختلف.`,
+      };
+    }
+  }
+
   const fiscalYear = issuedAt.slice(0, 4);
   const currentSeq = building.receiptSequences[fiscalYear] ?? 0;
   const nextSeq = currentSeq + 1;
@@ -1159,7 +1217,7 @@ export function approvePaymentSubmission(
       payload.issuedBy,
       'RECEIPT_ISSUED',
       newReceipt.id,
-      `DEMO ONLY: إصدار إيصال ${receiptNumber} بقيمة ${formatMinorEgp(parsedSubAmount.minor)} للوحدة ${sub.unitId}`
+      `إصدار إيصال ${receiptNumber} بقيمة ${formatMinorEgp(parsedSubAmount.minor, building.currency)} للوحدة ${sub.unitId}`
     ),
   ];
 
@@ -1170,10 +1228,12 @@ export function approvePaymentSubmission(
         payload.issuedBy,
         'PAYMENT_ALLOCATED',
         newReceipt.id,
-        `DEMO ONLY: تخصيص FIFO بقيمة ${formatMinorEgp(allocatedTotal)} على ${newAllocations.length} مطالبة (فائض مقدم 2100: ${formatMinorEgp(remainingToAllocate)})`
+        `تخصيص FIFO بقيمة ${formatMinorEgp(allocatedTotal, building.currency)} على ${newAllocations.length} مطالبة (فائض مقدم 2100: ${formatMinorEgp(remainingToAllocate, building.currency)})`
       )
     );
   }
+
+  const secondApprovalAt = sub.status === 'بانتظار الاعتماد الثاني' ? new Date().toISOString() : undefined;
 
   return {
     ok: true,
@@ -1184,7 +1244,20 @@ export function approvePaymentSubmission(
         [fiscalYear]: nextSeq,
       },
       paymentSubmissions: building.paymentSubmissions.map((s) =>
-        s.id === sub.id ? { ...s, status: 'معتمد' } : s
+        s.id === sub.id
+          ? {
+              ...s,
+              status: 'معتمد',
+              ...(secondApprovalAt
+                ? {
+                    secondApprovedByUid: payload.approverUid,
+                    secondApprovedByRole: String(effectiveRole),
+                    secondApprovedByName: payload.approverName ?? payload.issuedBy,
+                    secondApprovedAt: secondApprovalAt,
+                  }
+                : {}),
+            }
+          : s
       ),
       receipts: [...building.receipts, newReceipt],
       paymentAllocations: [
@@ -1570,9 +1643,30 @@ export function normalizeUnitCode(code: string): string {
   return code.trim().toLowerCase();
 }
 
+export function rebalanceUnitsOwnershipByArea(units: Unit[]): Unit[] {
+  if (units.length === 0) return [];
+  const totalBps = 10000; // 100.00%
+  const weights = units.map((u) => Math.max(1, Number(u.areaSqm) || 1));
+  const totalWeight = weights.reduce((s, w) => s + w, 0);
+  const exact = weights.map((w) => (w / totalWeight) * totalBps);
+  const floors = exact.map((e) => Math.floor(e));
+  let remainder = totalBps - floors.reduce((s, f) => s + f, 0);
+  const order = exact
+    .map((e, idx) => ({ idx, frac: e - floors[idx] }))
+    .sort((a, b) => b.frac - a.frac);
+  for (let i = 0; i < remainder && i < order.length; i += 1) {
+    floors[order[i].idx] += 1;
+  }
+  return units.map((u, idx) => ({
+    ...u,
+    ownershipSharePct: Number((floors[idx] / 100).toFixed(2)),
+  }));
+}
+
 export function addUnitToBuilding(
   building: BuildingData,
-  input: Omit<Unit, 'id'>
+  input: Omit<Unit, 'id'>,
+  options?: { autoRebalanceTo100?: boolean }
 ): DomainResult<Unit> {
   const trimmedCode = input.code.trim();
   if (!trimmedCode) {
@@ -1615,6 +1709,23 @@ export function addUnitToBuilding(
     };
   }
 
+  // Section 3.1: Lock building-wide ownership share total to <= 100.00%
+  if (!options?.autoRebalanceTo100) {
+    const existingSum = building.units.reduce(
+      (sum, u) => sum + (Number.isFinite(u.ownershipSharePct) ? u.ownershipSharePct : 0),
+      0
+    );
+    const projectedSum = existingSum + input.ownershipSharePct;
+    if (projectedSum > 100 + OWNERSHIP_SUM_TOLERANCE_PCT) {
+      const remaining = Math.max(0, Number((100 - existingSum).toFixed(2)));
+      return {
+        ok: false,
+        code: 'OWNERSHIP_SUM_EXCEEDS_100',
+        error: `لا يمكن حفظ الوحدة لأن إجمالي حصص الملكية سيصبح ${projectedSum.toFixed(2)}% (يتجاوز 100%). مجموع الوحدات الحالية ${existingSum.toFixed(2)}% والمتاح فقط ${remaining.toFixed(2)}%. عدّل النسبة أو فعّل خيار «إعادة توزيع الحصص تلقائياً على 100%».`,
+      };
+    }
+  }
+
   const parsedDues = parseEgpToMinor(input.monthlyBaseDuesEgp, {
     allowZero: true,
   });
@@ -1635,19 +1746,25 @@ export function addUnitToBuilding(
     monthlyBaseDuesEgp: minorToEgp(parsedDues.minor),
   };
 
+  const nextUnits = options?.autoRebalanceTo100
+    ? rebalanceUnitsOwnershipByArea([...building.units, newUnit])
+    : [...building.units, newUnit];
+  const savedUnit = nextUnits.find((u) => u.id === newUnit.id) ?? newUnit;
+
   return {
     ok: true,
     building: {
       ...building,
-      units: [...building.units, newUnit],
+      units: nextUnits,
     },
-    data: newUnit,
+    data: savedUnit,
   };
 }
 
 export function updateUnitInBuilding(
   building: BuildingData,
-  input: Unit
+  input: Unit,
+  options?: { autoRebalanceTo100?: boolean }
 ): DomainResult<Unit> {
   const trimmedCode = input.code.trim();
   if (!trimmedCode) {
@@ -1690,6 +1807,25 @@ export function updateUnitInBuilding(
     };
   }
 
+  // Section 3.1: Lock building-wide ownership share total to <= 100.00%
+  if (!options?.autoRebalanceTo100) {
+    const otherUnitsSum = building.units
+      .filter((u) => u.id !== input.id)
+      .reduce(
+        (sum, u) => sum + (Number.isFinite(u.ownershipSharePct) ? u.ownershipSharePct : 0),
+        0
+      );
+    const projectedSum = otherUnitsSum + input.ownershipSharePct;
+    if (projectedSum > 100 + OWNERSHIP_SUM_TOLERANCE_PCT) {
+      const remaining = Math.max(0, Number((100 - otherUnitsSum).toFixed(2)));
+      return {
+        ok: false,
+        code: 'OWNERSHIP_SUM_EXCEEDS_100',
+        error: `لا يمكن حفظ التعديل لأن إجمالي حصص الملكية سيصبح ${projectedSum.toFixed(2)}% (يتجاوز 100%). مجموع باقي الوحدات ${otherUnitsSum.toFixed(2)}% والحد الأقصى المتاح لهذه الوحدة ${remaining.toFixed(2)}%. عدّل النسبة أو فعّل خيار «إعادة توزيع الحصص تلقائياً على 100%».`,
+      };
+    }
+  }
+
   const parsedDues = parseEgpToMinor(input.monthlyBaseDuesEgp, {
     allowZero: true,
   });
@@ -1708,13 +1844,19 @@ export function updateUnitInBuilding(
     monthlyBaseDuesEgp: minorToEgp(parsedDues.minor),
   };
 
+  const replaced = building.units.map((u) => (u.id === updated.id ? updated : u));
+  const nextUnits = options?.autoRebalanceTo100
+    ? rebalanceUnitsOwnershipByArea(replaced)
+    : replaced;
+  const savedUnit = nextUnits.find((u) => u.id === updated.id) ?? updated;
+
   return {
     ok: true,
     building: {
       ...building,
-      units: building.units.map((u) => (u.id === updated.id ? updated : u)),
+      units: nextUnits,
     },
-    data: updated,
+    data: savedUnit,
   };
 }
 

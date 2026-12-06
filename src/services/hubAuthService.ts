@@ -168,6 +168,20 @@ function initHubSdk(cfg: HubPublicConfig): {
   return { app, auth, functions, db };
 }
 
+export function getHubFirestore(): Firestore | null {
+  if (hubDbInstance) return hubDbInstance;
+  const cfg = getSyncHubConfig();
+  if (!cfg) return null;
+  return initHubSdk(cfg).db;
+}
+
+export function getHubAuth(): Auth | null {
+  if (hubAuthInstance) return hubAuthInstance;
+  const cfg = getSyncHubConfig();
+  if (!cfg) return null;
+  return initHubSdk(cfg).auth;
+}
+
 export async function ensureHubReady(): Promise<{
   app: FirebaseApp;
   auth: Auth;

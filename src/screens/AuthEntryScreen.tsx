@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Building2,
   Check,
+  Database,
   KeyRound,
   LogOut,
   Mail,
@@ -42,6 +43,7 @@ interface AuthEntryScreenProps {
   revocationNotice: string | null;
   onDismissRevocation: () => void;
   onOpenLiveBuilding: (link: HubBuildingLink) => void;
+  onSignOutLive?: () => void | Promise<void>;
   // Demo mode controls
   demoBuildings: BuildingData[];
   activeDemoBuildingId: string;
@@ -62,6 +64,7 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
   revocationNotice,
   onDismissRevocation,
   onOpenLiveBuilding,
+  onSignOutLive,
   demoBuildings,
   activeDemoBuildingId,
   activeRole,
@@ -81,6 +84,28 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
   const [busy, setBusy] = useState(false);
   const [authMessage, setAuthMessage] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+
+  // Section 0.5: Whenever an active live session or Hub config hydrates on reload, keep Live tab active
+  useEffect(() => {
+    if (hubUser || hubConfigured) {
+      setEntryTab('live');
+    }
+  }, [hubUser, hubConfigured]);
+
+  // Section 0.4: Clean sign-out with zero stale error banners
+  const handleCleanSignOut = async () => {
+    setAuthError(null);
+    setAuthMessage(null);
+    try {
+      if (onSignOutLive) {
+        await onSignOutLive();
+      } else {
+        await signOutHub();
+      }
+    } catch {
+      // Never show an authentication failure banner on intentional sign-out
+    }
+  };
 
   const handleEmailAuth = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -203,7 +228,7 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                   </div>
                   <button
                     type="button"
-                    onClick={() => void signOutHub()}
+                    onClick={() => void handleCleanSignOut()}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 border border-slate-200 bg-white rounded-lg text-xs font-medium text-slate-700 hover:bg-slate-100"
                   >
                     <LogOut className="w-3.5 h-3.5" />
@@ -256,11 +281,18 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                           className="p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white"
                         >
                           <div className="min-w-0">
-                            <div className="text-sm font-bold text-slate-900 break-words">
-                              {link.buildingName}
+                            <div className="text-sm font-bold text-slate-900 break-words flex flex-wrap items-center gap-2">
+                              <span>{link.buildingName}</span>
+                              {link.sovereignProjectId && (
+                                <span className="inline-flex items-center gap-1 text-[11px] font-mono-num font-medium text-teal-800 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-md">
+                                  <Database className="w-3 h-3" />
+                                  <span>{link.sovereignProjectId}</span>
+                                </span>
+                              )}
                             </div>
                             <div className="text-xs text-slate-500 mt-0.5">
                               الحالة: {link.status === 'active' ? 'جاهزة للتشغيل' : 'بانتظار إكمال الربط'}
+                              {link.sovereignProjectId ? ' · مشروع Firebase مستقل خاص بالعميل' : ''}
                             </div>
                           </div>
                           <button
@@ -352,6 +384,11 @@ export const AuthEntryScreen: React.FC<AuthEntryScreenProps> = ({
                   >
                     <span>{busy ? 'جارٍ فتح نافذة Google...' : 'تسجيل الدخول بحساب Google'}</span>
                   </button>
+                  {!EMAIL_AUTH_ENABLED && (
+                    <p className="text-[11px] text-slate-500 leading-relaxed pt-1">
+                      الدخول في التشغيل الحي يتم بحساب جوجل فقط لحماية بيانات العمارة والملاك بدون كلمات مرور قابلة للاختراق. يمكن لأي مالك وحدة أو مستأجر الدخول بحساب جوجل الخاص به واستخدام رابط الدعوة للانضمام لعمارته مباشرة.
+                    </p>
+                  )}
                 </div>
 
                 {EMAIL_AUTH_ENABLED && (

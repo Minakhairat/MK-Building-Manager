@@ -174,17 +174,27 @@ export function buildConsolidatedOwnerWhatsAppMessage(params: {
   return lines.join('\n');
 }
 
-export function buildInviteJoinUrl(buildingId: string, inviteCode: string): string {
+export function buildInviteJoinUrl(
+  buildingId: string,
+  inviteCode: string,
+  sovereignDeliveryCode?: string
+): string {
   const cleanBuilding = buildingId.trim();
   const cleanCode = inviteCode.trim();
   if (typeof window === 'undefined') {
-    return `https://app.mkbuilding.com/?b=${encodeURIComponent(cleanBuilding)}&c=${encodeURIComponent(cleanCode)}`;
+    const cfgPart = sovereignDeliveryCode
+      ? `&cfg=${encodeURIComponent(sovereignDeliveryCode)}`
+      : '';
+    return `https://app.mkbuilding.com/?b=${encodeURIComponent(cleanBuilding)}&c=${encodeURIComponent(cleanCode)}${cfgPart}`;
   }
   const baseUrl = new URL('./', window.location.href);
   baseUrl.search = '';
   baseUrl.hash = '';
   baseUrl.searchParams.set('b', cleanBuilding);
   baseUrl.searchParams.set('c', cleanCode);
+  if (sovereignDeliveryCode) {
+    baseUrl.searchParams.set('cfg', sovereignDeliveryCode);
+  }
   return baseUrl.toString();
 }
 

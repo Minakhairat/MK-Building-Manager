@@ -11,14 +11,17 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
+import type { Auth } from 'firebase/auth';
 import type {
   AssessmentRunRecord,
   BudgetLine,
   BuildingData,
   BuildingMembership,
   ChargeItem,
+  CurrencyCode,
   CustomAllocationDraft,
   DemoAuditEvent,
   DemoRole,
@@ -36,21 +39,26 @@ import type {
   Supplier,
   Unit,
 } from '../types';
-import { getTodayIsoDate } from '../utils/calculations';
+import { getTodayIsoDate, normalizeCurrencyCode } from '../utils/calculations';
 import { ensureHubReady, type HubUserProfile } from './hubAuthService';
 import type { HubBuildingLink } from './hubDirectoryService';
-import { OperationType, handleFirestoreError } from './hubFirestoreError';
+import { OperationType, handleFirestoreError, translateFirebaseError } from './hubFirestoreError';
 import { mapBackendRoleToUiRole, validatePaymentProofFile } from './tenantLiveRepository';
+import {
+  ensureSovereignProjectSignedIn,
+  getOrCreateSovereignApp,
+} from './sovereignConfigService';
+import type { PublicFirebaseWebConfig } from './tenantSessionManager';
 
 /**
- * MK Building Manager — Free Spark Live Firestore Workspace Service
+ * MK Building Manager — Live Firestore Workspace Service (Shared Hub + Per-Client Sovereign Projects)
  *
- * Enables 100% real-time live building management on Firebase's FREE Spark tier:
- * - Zero Cloud Functions or billing card required on the Hub project.
- * - Real Google Sign-In, real Firestore persistence, atomic workspace creation,
- *   real invite-code redemption, and instant Master Gate membership revocation.
- * - Every building stays isolated under `/workspaces/{buildingId}` with strict
- *   role-based Firestore Security Rules.
+ * Supports BOTH:
+ * 1) Free Instant Start on the Hub Firestore (`/workspaces/{buildingId}`)
+ * 2) Per-Client Isolated Firebase Projects (Section 1): when a building carries a
+ *    `sovereignConfig`, ALL building data, members, ledger, invites, submissions, and
+ *    tickets live 100% inside the client's own Firebase project — ZERO building data
+ *    is stored in the shared Hub.
  */
 
 export type LedgerSectionId =
@@ -61,6 +69,106 @@ export type LedgerSectionId =
   | 'expenses'
   | 'operations'
   | 'governance';
+
+export type SovereignFirebaseConfig = PublicFirebaseWebConfig & {
+  firestoreDatabaseId?: string;
+  region?: string;
+};
+
+// Runtime registry mapping a buildingId -> client's sovereign Firebase config (in-memory only)
+const activeBuildingSovereignConfigs = new Map<string, SovereignFirebaseConfig>();
+
+export function registerBuildingSovereignConfig(
+  buildingId: string,
+  config?: SovereignFirebaseConfig | null
+): void {
+  if (!buildingId) return;
+  if (config && config.projectId && config.apiKey) {
+    activeBuildingSovereignConfigs.set(buildingId, config);
+  } else {
+    activeBuildingSovereignConfigs.delete(buildingId);
+  }
+}
+
+export function getBuildingSovereignConfig(buildingId: string): SovereignFirebaseConfig | null {
+  return activeBuildingSovereignConfigs.get(buildingId) ?? null;
+}
+
+export function clearRegisteredSovereignConfigs(): void {
+  activeBuildingSovereignConfigs.clear();
+}
+
+function withTimeout<T>(promise: Promise<T>, ms = 15000): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error('deadline-exceeded'));
+    }, ms);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+async function resolveWorkspaceTarget(
+  buildingId?: string,
+  explicitSovereignConfig?: SovereignFirebaseConfig | null
+): Promise<{
+  db: Firestore;
+  auth: Auth;
+  uid: string;
+  hubDb: Firestore;
+  hubAuth: Auth;
+  hubUid: string;
+  sovereignConfig: SovereignFirebaseConfig | null;
+}> {
+  const hubSdk = await ensureHubReady();
+  if (!hubSdk || !hubSdk.auth.currentUser) {
+    throw new Error('يجب تسجيل الدخول بحساب جوجل أولًا.');
+  }
+  const hubUid = hubSdk.auth.currentUser.uid;
+  const sovereignConfig =
+    explicitSovereignConfig ?? (buildingId ? getBuildingSovereignConfig(buildingId) : null);
+
+  if (sovereignConfig) {
+    const handle = getOrCreateSovereignApp(sovereignConfig);
+    if (!handle.auth.currentUser) {
+      const signedIn = await ensureSovereignProjectSignedIn(sovereignConfig);
+      if (!signedIn.ok) {
+        throw new Error(signedIn.error);
+      }
+    }
+    const sovUid = handle.auth.currentUser?.uid;
+    if (!sovUid) {
+      throw new Error('يلزم تسجيل الدخول بحساب جوجل في مشروع العميل أولًا.');
+    }
+    return {
+      db: handle.db,
+      auth: handle.auth,
+      uid: sovUid,
+      hubDb: hubSdk.db,
+      hubAuth: hubSdk.auth,
+      hubUid,
+      sovereignConfig,
+    };
+  }
+
+  return {
+    db: hubSdk.db,
+    auth: hubSdk.auth,
+    uid: hubUid,
+    hubDb: hubSdk.db,
+    hubAuth: hubSdk.auth,
+    hubUid,
+    sovereignConfig: null,
+  };
+}
 
 function stripUndefined<T>(value: T): T {
   if (Array.isArray(value)) {
@@ -86,12 +194,14 @@ export function mapUiRoleToBackendRole(role: string): string {
     case 'أمين الصندوق / المحاسب':
       return 'treasurer';
     case 'عضو مجلس إدارة':
+    case 'عضو مجلس':
       return 'manager';
     case 'مستأجر':
     case 'ساكن / مستأجر':
       return 'tenant';
     case 'مالك وحدة':
     case 'مالك شقة':
+    case 'مالك':
     default:
       return 'owner';
   }
@@ -103,7 +213,6 @@ export async function compressImageToDataUrl(file: File): Promise<string | undef
     throw new Error(valid.error);
   }
   if (!file.type.startsWith('image/')) {
-    // PDFs aren't embedded as data URLs on Spark; reference number + notes are persisted
     return undefined;
   }
   if (typeof window === 'undefined' || typeof document === 'undefined') {
@@ -151,16 +260,15 @@ export async function createSparkBuildingWorkspace(params: {
   address: string;
   associationName: string;
   totalFloors: number;
+  currency?: CurrencyCode;
+  sovereignConfig?: SovereignFirebaseConfig | null;
 }): Promise<{ buildingId: string; link: HubBuildingLink }> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) {
-    throw new Error('يجب تسجيل الدخول بحساب جوجل أولًا لإنشاء عمارة جديدة.');
-  }
-
-  const uid = sdk.auth.currentUser.uid;
+  const target = await resolveWorkspaceTarget(undefined, params.sovereignConfig);
+  const uid = target.uid;
   const today = getTodayIsoDate();
   const year = today.slice(0, 4);
   const buildingId = `BLD-${Date.now().toString(36).toUpperCase()}`;
+  const currency = normalizeCurrencyCode(params.currency ?? 'EGP');
 
   const linkedAt = new Date().toISOString();
   const link: HubBuildingLink = {
@@ -169,22 +277,35 @@ export async function createSparkBuildingWorkspace(params: {
     roleHint: 'association_president',
     status: 'active',
     mode: 'spark-live',
+    ...(target.sovereignConfig
+      ? {
+          sovereignProjectId: target.sovereignConfig.projectId,
+          sovereignConfig: stripUndefined(target.sovereignConfig),
+        }
+      : {}),
     linkedAt,
   };
 
-  const batch = writeBatch(sdk.db);
+  if (target.sovereignConfig) {
+    registerBuildingSovereignConfig(buildingId, target.sovereignConfig);
+  }
 
-  batch.set(doc(sdk.db, 'workspaces', buildingId), {
+  const batch = writeBatch(target.db);
+
+  batch.set(doc(target.db, 'workspaces', buildingId), {
     buildingId,
     ownerUid: uid,
     name: params.name.trim().slice(0, 140),
     district: (params.district.trim() || 'الحي السكني').slice(0, 100),
     city: params.city.trim().slice(0, 100),
-    address: (params.address.trim() || `${params.city.trim()} — ${params.district.trim() || params.name.trim()}`).slice(0, 240),
+    address: (
+      params.address.trim() ||
+      `${params.city.trim()} — ${params.district.trim() || params.name.trim()}`
+    ).slice(0, 240),
     associationName: params.associationName.trim().slice(0, 160),
     totalFloors: Math.max(1, Math.min(200, Math.round(Number(params.totalFloors) || 6))),
     builtYear: Number(year) || 2024,
-    currency: 'EGP',
+    currency,
     defaultAllocationMethod: 'equal',
     receiptPrefix: 'MK',
     receiptSeqPad: 4,
@@ -202,7 +323,7 @@ export async function createSparkBuildingWorkspace(params: {
     updatedAt: serverTimestamp(),
   });
 
-  batch.set(doc(sdk.db, 'workspaces', buildingId, 'members', uid), {
+  batch.set(doc(target.db, 'workspaces', buildingId, 'members', uid), {
     uid,
     name: params.user.displayName.slice(0, 120),
     email: params.user.email.slice(0, 254),
@@ -213,9 +334,11 @@ export async function createSparkBuildingWorkspace(params: {
     updatedAt: serverTimestamp(),
   });
 
-  batch.set(doc(sdk.db, 'users', uid, 'buildingLinks', buildingId), link);
+  if (!target.sovereignConfig) {
+    batch.set(doc(target.db, 'users', target.hubUid, 'buildingLinks', buildingId), stripUndefined(link));
+  }
 
-  // B3: New buildings start completely clean with zero pre-seeded units, people, charges, or balances
+  // New buildings start completely clean with zero pre-seeded units, people, charges, or balances
   const sectionSeed: Record<LedgerSectionId, unknown[]> = {
     units: [],
     people: [],
@@ -227,7 +350,7 @@ export async function createSparkBuildingWorkspace(params: {
   };
 
   for (const [sectionId, items] of Object.entries(sectionSeed) as Array<[LedgerSectionId, unknown[]]>) {
-    batch.set(doc(sdk.db, 'workspaces', buildingId, 'ledger', sectionId), {
+    batch.set(doc(target.db, 'workspaces', buildingId, 'ledger', sectionId), {
       sectionId,
       buildingId,
       items,
@@ -237,9 +360,21 @@ export async function createSparkBuildingWorkspace(params: {
   }
 
   try {
-    await batch.commit();
+    await withTimeout(batch.commit(), 15000);
+    // If hosted on a client's separate Sovereign Firebase project, also store the non-financial
+    // routing pointer in the user's Hub directory so it appears in "عماراتي" across devices
+    if (target.sovereignConfig) {
+      try {
+        await setDoc(
+          doc(target.hubDb, 'users', target.hubUid, 'buildingLinks', buildingId),
+          stripUndefined(link)
+        );
+      } catch {
+        // Hub link write is secondary; building already created safely in sovereign project
+      }
+    }
   } catch (error) {
-    handleFirestoreError(sdk.auth, error, OperationType.WRITE, `workspaces/${buildingId}`);
+    handleFirestoreError(target.auth, error, OperationType.WRITE, `workspaces/${buildingId}`);
   }
 
   return { buildingId, link };
@@ -247,17 +382,23 @@ export async function createSparkBuildingWorkspace(params: {
 
 export async function subscribeSparkWorkspace(
   buildingId: string,
-  uid: string,
+  _hubUid: string,
   callbacks: {
-    onBuildingUpdate: (building: BuildingData, activeRole: DemoRole) => void;
+    onBuildingUpdate: (
+      building: BuildingData,
+      activeRole: DemoRole,
+      memberUnitSummary?: string
+    ) => void;
     onRevoked: (reason: string) => void;
     onError: (msg: string) => void;
-  }
+  },
+  sovereignConfig?: SovereignFirebaseConfig | null
 ): Promise<() => void> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) {
-    throw new Error('يجب تسجيل الدخول بحساب جوجل أولًا.');
+  if (sovereignConfig) {
+    registerBuildingSovereignConfig(buildingId, sovereignConfig);
   }
+  const target = await resolveWorkspaceTarget(buildingId, sovereignConfig);
+  const uid = target.uid;
 
   const unsubs: Unsubscribe[] = [];
   let disposed = false;
@@ -274,17 +415,24 @@ export async function subscribeSparkWorkspace(
     unsubs.length = 0;
   };
 
-  // First check caller membership role to scope subcollection queries safely
-  const memberSnap = await getDoc(doc(sdk.db, 'workspaces', buildingId, 'members', uid));
+  const memberSnap = await withTimeout(
+    getDoc(doc(target.db, 'workspaces', buildingId, 'members', uid)),
+    12000
+  );
   if (!memberSnap.exists()) {
-    throw new Error('لا توجد لك عضوية نشطة في هذه العمارة.');
+    throw new Error('لا توجد لك عضوية نشطة في هذه العمارة. تأكد من الانضمام بكود دعوة ساري.');
   }
-  const initialMember = memberSnap.data() as { role?: string; status?: string };
+  const initialMember = memberSnap.data() as {
+    role?: string;
+    status?: string;
+    unitSummary?: string;
+  };
   if (initialMember.status !== 'active') {
     throw new Error('تم إيقاف عضويتك في هذه العمارة.');
   }
 
   let currentRole: DemoRole = mapBackendRoleToUiRole(initialMember.role);
+  let currentMemberUnitSummary = String(initialMember.unitSummary ?? '').trim();
   const isBoardOrFinance =
     initialMember.role === 'association_president' ||
     initialMember.role === 'treasurer' ||
@@ -336,13 +484,18 @@ export async function subscribeSparkWorkspace(
 
   const emit = () => {
     if (disposed) return;
-    callbacks.onBuildingUpdate({ ...state }, currentRole);
+    callbacks.onBuildingUpdate({ ...state }, currentRole, currentMemberUnitSummary);
+  };
+
+  const safeOnError = (err: unknown) => {
+    if (disposed) return;
+    callbacks.onError(translateFirebaseError(err));
   };
 
   // 1. Live self-membership listener (instant revocation lockout)
   unsubs.push(
     onSnapshot(
-      doc(sdk.db, 'workspaces', buildingId, 'members', uid),
+      doc(target.db, 'workspaces', buildingId, 'members', uid),
       (snap) => {
         if (!snap.exists() || snap.data()?.status !== 'active') {
           disposeAll();
@@ -350,11 +503,12 @@ export async function subscribeSparkWorkspace(
           return;
         }
         currentRole = mapBackendRoleToUiRole(String(snap.data()?.role ?? 'owner'));
+        currentMemberUnitSummary = String(snap.data()?.unitSummary ?? '').trim();
         emit();
       },
       (err) => {
         disposeAll();
-        callbacks.onError(err.message);
+        safeOnError(err);
       }
     )
   );
@@ -362,7 +516,7 @@ export async function subscribeSparkWorkspace(
   // 2. Workspace root metadata
   unsubs.push(
     onSnapshot(
-      doc(sdk.db, 'workspaces', buildingId),
+      doc(target.db, 'workspaces', buildingId),
       (snap) => {
         if (!snap.exists()) return;
         const d = snap.data();
@@ -373,8 +527,9 @@ export async function subscribeSparkWorkspace(
         state.associationName = String(d.associationName ?? '');
         state.totalFloors = Number(d.totalFloors ?? 1);
         state.builtYear = Number(d.builtYear ?? state.builtYear);
-        state.currency = 'EGP';
-        state.defaultAllocationMethod = (d.defaultAllocationMethod ?? 'equal') as BuildingData['defaultAllocationMethod'];
+        state.currency = normalizeCurrencyCode(d.currency);
+        state.defaultAllocationMethod = (d.defaultAllocationMethod ??
+          'equal') as BuildingData['defaultAllocationMethod'];
         state.receiptPrefix = String(d.receiptPrefix ?? 'MK');
         state.receiptSeqPad = Number(d.receiptSeqPad ?? 4);
         state.receiptSequences = (d.receiptSequences ?? {}) as Record<string, number>;
@@ -385,25 +540,29 @@ export async function subscribeSparkWorkspace(
         if (d.accountMeta) state.accountMeta = d.accountMeta;
         emit();
       },
-      (err) => callbacks.onError(err.message)
+      safeOnError
     )
   );
 
   // 3. Ledger sections — strictly scoped by role to match Firestore Security Rules
+  // Tenants NEVER read building-wide expenses, governance, or other owners' PII (people)
   const isTenantRole = initialMember.role === 'tenant';
   const allowedLedgerSections: LedgerSectionId[] = isBoardOrFinance
     ? ['units', 'people', 'charges', 'payments', 'expenses', 'operations', 'governance']
     : isTenantRole
-      ? ['units', 'people', 'charges', 'payments']
+      ? ['units', 'charges', 'payments']
       : ['units', 'people', 'charges', 'payments', 'governance'];
 
   for (const secId of allowedLedgerSections) {
     unsubs.push(
       onSnapshot(
-        doc(sdk.db, 'workspaces', buildingId, 'ledger', secId),
+        doc(target.db, 'workspaces', buildingId, 'ledger', secId),
         (docSnap) => {
           if (!docSnap.exists()) return;
-          const d = docSnap.data() as { sectionId?: LedgerSectionId; items?: Array<Record<string, unknown>> };
+          const d = docSnap.data() as {
+            sectionId?: LedgerSectionId;
+            items?: Array<Record<string, unknown>>;
+          };
           const items = Array.isArray(d.items) ? d.items : [];
           switch (d.sectionId ?? secId) {
             case 'units':
@@ -468,16 +627,16 @@ export async function subscribeSparkWorkspace(
           }
           emit();
         },
-        (err) => callbacks.onError(err.message)
+        safeOnError
       )
     );
   }
 
-  // 4. Members subcollection (board & finance only — matches PII-isolated Security Rules)
+  // 4. Members subcollection (board & finance only)
   if (isBoardOrFinance) {
     unsubs.push(
       onSnapshot(
-        query(collection(sdk.db, 'workspaces', buildingId, 'members'), limit(200)),
+        query(collection(target.db, 'workspaces', buildingId, 'members'), limit(200)),
         (snap) => {
           state.memberships = snap.docs.map((d): BuildingMembership => {
             const m = d.data();
@@ -492,16 +651,16 @@ export async function subscribeSparkWorkspace(
           });
           emit();
         },
-        (err) => callbacks.onError(err.message)
+        safeOnError
       )
     );
   }
 
-  // 5. Invitations (Board & Finance oversight access)
+  // 5. Invitations (board & finance only)
   if (isBoardOrFinance) {
     unsubs.push(
       onSnapshot(
-        query(collection(sdk.db, 'workspaces', buildingId, 'invites'), limit(100)),
+        query(collection(target.db, 'workspaces', buildingId, 'invites'), limit(100)),
         (snap) => {
           state.invitations = snap.docs.map((d): Invitation => {
             const inv = d.data();
@@ -531,16 +690,16 @@ export async function subscribeSparkWorkspace(
           });
           emit();
         },
-        (err) => callbacks.onError(err.message)
+        safeOnError
       )
     );
   }
 
-  // 6. Payment Submissions (scoped by role to match Security Rules)
+  // 6. Payment Submissions (strictly scoped by role)
   const subQuery = isBoardOrFinance
-    ? query(collection(sdk.db, 'workspaces', buildingId, 'submissions'), limit(200))
+    ? query(collection(target.db, 'workspaces', buildingId, 'submissions'), limit(200))
     : query(
-        collection(sdk.db, 'workspaces', buildingId, 'submissions'),
+        collection(target.db, 'workspaces', buildingId, 'submissions'),
         where('submittedByUid', '==', uid),
         limit(50)
       );
@@ -566,20 +725,28 @@ export async function subscribeSparkWorkspace(
             notes: s.notes ? String(s.notes) : undefined,
             rejectionReason: s.rejectionReason ? String(s.rejectionReason) : undefined,
             submittedByUid: s.submittedByUid ? String(s.submittedByUid) : undefined,
+            firstApprovedByUid: s.firstApprovedByUid ? String(s.firstApprovedByUid) : undefined,
+            firstApprovedByRole: s.firstApprovedByRole ? String(s.firstApprovedByRole) : undefined,
+            firstApprovedByName: s.firstApprovedByName ? String(s.firstApprovedByName) : undefined,
+            firstApprovedAt: s.firstApprovedAt ? String(s.firstApprovedAt) : undefined,
+            secondApprovedByUid: s.secondApprovedByUid ? String(s.secondApprovedByUid) : undefined,
+            secondApprovedByRole: s.secondApprovedByRole ? String(s.secondApprovedByRole) : undefined,
+            secondApprovedByName: s.secondApprovedByName ? String(s.secondApprovedByName) : undefined,
+            secondApprovedAt: s.secondApprovedAt ? String(s.secondApprovedAt) : undefined,
             proofPreviewDataUrl: s.proofPreviewDataUrl ? String(s.proofPreviewDataUrl) : undefined,
           };
         });
         emit();
       },
-      (err) => callbacks.onError(err.message)
+      safeOnError
     )
   );
 
-  // 7. Maintenance Tickets (scoped by role to match Security Rules)
+  // 7. Maintenance Tickets (scoped by role)
   const ticketQuery = isBoardOrFinance
-    ? query(collection(sdk.db, 'workspaces', buildingId, 'tickets'), limit(200))
+    ? query(collection(target.db, 'workspaces', buildingId, 'tickets'), limit(200))
     : query(
-        collection(sdk.db, 'workspaces', buildingId, 'tickets'),
+        collection(target.db, 'workspaces', buildingId, 'tickets'),
         where('reportedByUid', '==', uid),
         limit(50)
       );
@@ -608,7 +775,7 @@ export async function subscribeSparkWorkspace(
         });
         emit();
       },
-      (err) => callbacks.onError(err.message)
+      safeOnError
     )
   );
 
@@ -620,13 +787,12 @@ export async function persistSparkBuildingChanges(
   sections: LedgerSectionId[],
   includeRootSettings = false
 ): Promise<void> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) return;
-  const uid = sdk.auth.currentUser.uid;
-  const batch = writeBatch(sdk.db);
+  const target = await resolveWorkspaceTarget(building.id);
+  const uid = target.uid;
+  const batch = writeBatch(target.db);
 
   if (includeRootSettings) {
-    batch.update(doc(sdk.db, 'workspaces', building.id), {
+    batch.update(doc(target.db, 'workspaces', building.id), {
       name: building.name.slice(0, 140),
       district: building.district.slice(0, 100),
       city: building.city.slice(0, 100),
@@ -634,6 +800,7 @@ export async function persistSparkBuildingChanges(
       associationName: building.associationName.slice(0, 160),
       totalFloors: building.totalFloors,
       builtYear: building.builtYear,
+      currency: normalizeCurrencyCode(building.currency),
       defaultAllocationMethod: building.defaultAllocationMethod,
       receiptPrefix: building.receiptPrefix,
       receiptSeqPad: building.receiptSeqPad,
@@ -692,7 +859,7 @@ export async function persistSparkBuildingChanges(
         break;
     }
 
-    batch.update(doc(sdk.db, 'workspaces', building.id, 'ledger', sectionId), {
+    batch.update(doc(target.db, 'workspaces', building.id, 'ledger', sectionId), {
       items: items.slice(0, 500),
       updatedByUid: uid,
       updatedAt: serverTimestamp(),
@@ -700,9 +867,9 @@ export async function persistSparkBuildingChanges(
   }
 
   try {
-    await batch.commit();
+    await withTimeout(batch.commit(), 15000);
   } catch (error) {
-    handleFirestoreError(sdk.auth, error, OperationType.UPDATE, `workspaces/${building.id}/ledger`);
+    handleFirestoreError(target.auth, error, OperationType.UPDATE, `workspaces/${building.id}/ledger`);
   }
 }
 
@@ -717,11 +884,8 @@ export async function sparkSubmitPaymentProof(params: {
   notes?: string;
   proofFile?: File | null;
 }): Promise<string> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) {
-    throw new Error('يجب تسجيل الدخول بحساب جوجل أولًا.');
-  }
-  const uid = sdk.auth.currentUser.uid;
+  const target = await resolveWorkspaceTarget(params.buildingId);
+  const uid = target.uid;
   const today = getTodayIsoDate();
   const submissionId = `sub_${Date.now().toString(36)}`;
   const proofPreviewDataUrl = params.proofFile
@@ -751,10 +915,13 @@ export async function sparkSubmitPaymentProof(params: {
   }
 
   try {
-    await setDoc(doc(sdk.db, 'workspaces', params.buildingId, 'submissions', submissionId), docData);
+    await withTimeout(
+      setDoc(doc(target.db, 'workspaces', params.buildingId, 'submissions', submissionId), docData),
+      15000
+    );
   } catch (error) {
     handleFirestoreError(
-      sdk.auth,
+      target.auth,
       error,
       OperationType.CREATE,
       `workspaces/${params.buildingId}/submissions/${submissionId}`
@@ -766,20 +933,58 @@ export async function sparkSubmitPaymentProof(params: {
 export async function sparkUpdateSubmissionStatus(
   buildingId: string,
   submissionId: string,
-  status: 'قيد المراجعة' | 'معتمد' | 'مرفوض',
-  rejectionReason?: string
+  status: 'قيد المراجعة' | 'بانتظار الاعتماد الثاني' | 'معتمد' | 'مرفوض',
+  rejectionReason?: string,
+  dualControlMeta?: {
+    firstApprovedByUid?: string;
+    firstApprovedByRole?: string;
+    firstApprovedByName?: string;
+    firstApprovedAt?: string;
+    secondApprovedByUid?: string;
+    secondApprovedByRole?: string;
+    secondApprovedByName?: string;
+    secondApprovedAt?: string;
+  }
 ): Promise<void> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) return;
+  const target = await resolveWorkspaceTarget(buildingId);
   const updateData: Record<string, unknown> = { status };
   if (rejectionReason) {
     updateData.rejectionReason = rejectionReason.trim().slice(0, 300);
   }
+  if (dualControlMeta) {
+    if (dualControlMeta.firstApprovedByUid) {
+      updateData.firstApprovedByUid = dualControlMeta.firstApprovedByUid;
+    }
+    if (dualControlMeta.firstApprovedByRole) {
+      updateData.firstApprovedByRole = dualControlMeta.firstApprovedByRole.slice(0, 60);
+    }
+    if (dualControlMeta.firstApprovedByName) {
+      updateData.firstApprovedByName = dualControlMeta.firstApprovedByName.slice(0, 120);
+    }
+    if (dualControlMeta.firstApprovedAt) {
+      updateData.firstApprovedAt = dualControlMeta.firstApprovedAt.slice(0, 40);
+    }
+    if (dualControlMeta.secondApprovedByUid) {
+      updateData.secondApprovedByUid = dualControlMeta.secondApprovedByUid;
+    }
+    if (dualControlMeta.secondApprovedByRole) {
+      updateData.secondApprovedByRole = dualControlMeta.secondApprovedByRole.slice(0, 60);
+    }
+    if (dualControlMeta.secondApprovedByName) {
+      updateData.secondApprovedByName = dualControlMeta.secondApprovedByName.slice(0, 120);
+    }
+    if (dualControlMeta.secondApprovedAt) {
+      updateData.secondApprovedAt = dualControlMeta.secondApprovedAt.slice(0, 40);
+    }
+  }
   try {
-    await updateDoc(doc(sdk.db, 'workspaces', buildingId, 'submissions', submissionId), updateData);
+    await withTimeout(
+      updateDoc(doc(target.db, 'workspaces', buildingId, 'submissions', submissionId), updateData),
+      15000
+    );
   } catch (error) {
     handleFirestoreError(
-      sdk.auth,
+      target.auth,
       error,
       OperationType.UPDATE,
       `workspaces/${buildingId}/submissions/${submissionId}`
@@ -798,9 +1003,8 @@ export async function sparkCreateTicket(params: {
   photoDataUrl?: string;
   assignedTo?: string;
 }): Promise<void> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) return;
-  const uid = sdk.auth.currentUser.uid;
+  const target = await resolveWorkspaceTarget(params.buildingId);
+  const uid = target.uid;
   const ticketId = `tk_${Date.now().toString(36)}`;
   const docData: Record<string, unknown> = {
     ticketId,
@@ -822,10 +1026,13 @@ export async function sparkCreateTicket(params: {
     docData.assignedTo = params.assignedTo.trim().slice(0, 120);
   }
   try {
-    await setDoc(doc(sdk.db, 'workspaces', params.buildingId, 'tickets', ticketId), docData);
+    await withTimeout(
+      setDoc(doc(target.db, 'workspaces', params.buildingId, 'tickets', ticketId), docData),
+      15000
+    );
   } catch (error) {
     handleFirestoreError(
-      sdk.auth,
+      target.auth,
       error,
       OperationType.CREATE,
       `workspaces/${params.buildingId}/tickets/${ticketId}`
@@ -838,8 +1045,7 @@ export async function sparkUpdateTicketStatus(
   ticketId: string,
   status: MaintenanceTicket['status']
 ): Promise<void> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) return;
+  const target = await resolveWorkspaceTarget(buildingId);
   const today = getTodayIsoDate();
   const patch: Record<string, unknown> = {
     status,
@@ -847,10 +1053,13 @@ export async function sparkUpdateTicketStatus(
     closedAt: status === 'مغلقة' ? today : '',
   };
   try {
-    await updateDoc(doc(sdk.db, 'workspaces', buildingId, 'tickets', ticketId), patch);
+    await withTimeout(
+      updateDoc(doc(target.db, 'workspaces', buildingId, 'tickets', ticketId), patch),
+      15000
+    );
   } catch (error) {
     handleFirestoreError(
-      sdk.auth,
+      target.auth,
       error,
       OperationType.UPDATE,
       `workspaces/${buildingId}/tickets/${ticketId}`
@@ -868,8 +1077,7 @@ export async function sparkUpdateTicket(
     >
   >
 ): Promise<void> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) return;
+  const target = await resolveWorkspaceTarget(buildingId);
   const today = getTodayIsoDate();
   const cleanPatch: Record<string, unknown> = { updatedAt: today };
   if (patch.title !== undefined) cleanPatch.title = patch.title.trim().slice(0, 160);
@@ -877,7 +1085,7 @@ export async function sparkUpdateTicket(
   if (patch.priority !== undefined) cleanPatch.priority = patch.priority;
   if (patch.status !== undefined) {
     cleanPatch.status = patch.status;
-    cleanPatch.closedAt = patch.status === 'مغلقة' ? (patch.closedAt || today) : '';
+    cleanPatch.closedAt = patch.status === 'مغلقة' ? patch.closedAt || today : '';
   }
   if (patch.estimatedCostEgp !== undefined) {
     cleanPatch.estimatedCostEgp = Math.max(0, Number(patch.estimatedCostEgp) || 0);
@@ -889,10 +1097,13 @@ export async function sparkUpdateTicket(
     cleanPatch.photoDataUrl = patch.photoDataUrl.slice(0, 350000);
   }
   try {
-    await updateDoc(doc(sdk.db, 'workspaces', buildingId, 'tickets', ticketId), cleanPatch);
+    await withTimeout(
+      updateDoc(doc(target.db, 'workspaces', buildingId, 'tickets', ticketId), cleanPatch),
+      15000
+    );
   } catch (error) {
     handleFirestoreError(
-      sdk.auth,
+      target.auth,
       error,
       OperationType.UPDATE,
       `workspaces/${buildingId}/tickets/${ticketId}`
@@ -901,13 +1112,12 @@ export async function sparkUpdateTicket(
 }
 
 export async function sparkDeleteTicket(buildingId: string, ticketId: string): Promise<void> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) return;
+  const target = await resolveWorkspaceTarget(buildingId);
   try {
-    await deleteDoc(doc(sdk.db, 'workspaces', buildingId, 'tickets', ticketId));
+    await withTimeout(deleteDoc(doc(target.db, 'workspaces', buildingId, 'tickets', ticketId)), 15000);
   } catch (error) {
     handleFirestoreError(
-      sdk.auth,
+      target.auth,
       error,
       OperationType.DELETE,
       `workspaces/${buildingId}/tickets/${ticketId}`
@@ -916,13 +1126,12 @@ export async function sparkDeleteTicket(buildingId: string, ticketId: string): P
 }
 
 export async function sparkDeleteInvite(buildingId: string, inviteCode: string): Promise<void> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) return;
+  const target = await resolveWorkspaceTarget(buildingId);
   try {
-    await deleteDoc(doc(sdk.db, 'workspaces', buildingId, 'invites', inviteCode));
+    await withTimeout(deleteDoc(doc(target.db, 'workspaces', buildingId, 'invites', inviteCode)), 15000);
   } catch (error) {
     handleFirestoreError(
-      sdk.auth,
+      target.auth,
       error,
       OperationType.DELETE,
       `workspaces/${buildingId}/invites/${inviteCode}`
@@ -931,13 +1140,15 @@ export async function sparkDeleteInvite(buildingId: string, inviteCode: string):
 }
 
 export async function sparkDeleteSubmission(buildingId: string, submissionId: string): Promise<void> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) return;
+  const target = await resolveWorkspaceTarget(buildingId);
   try {
-    await deleteDoc(doc(sdk.db, 'workspaces', buildingId, 'submissions', submissionId));
+    await withTimeout(
+      deleteDoc(doc(target.db, 'workspaces', buildingId, 'submissions', submissionId)),
+      15000
+    );
   } catch (error) {
     handleFirestoreError(
-      sdk.auth,
+      target.auth,
       error,
       OperationType.DELETE,
       `workspaces/${buildingId}/submissions/${submissionId}`
@@ -953,29 +1164,29 @@ export async function sparkCreateInvite(params: {
   expiresAt: string;
   note: string;
 }): Promise<string> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) {
-    throw new Error('يجب تسجيل الدخول بحساب جوجل أولًا.');
-  }
-  const uid = sdk.auth.currentUser.uid;
+  const target = await resolveWorkspaceTarget(params.buildingId);
+  const uid = target.uid;
   const rand = Math.floor(100000 + Math.random() * 900000);
   const code = `MK-${getTodayIsoDate().slice(0, 4)}-${rand}`;
   try {
-    await setDoc(doc(sdk.db, 'workspaces', params.buildingId, 'invites', code), {
-      code,
-      buildingId: params.buildingId,
-      buildingName: params.buildingName.slice(0, 140),
-      role: mapUiRoleToBackendRole(params.role),
-      unitCode: (params.unitCode || 'عام').slice(0, 32),
-      note: (params.note || '').slice(0, 200),
-      status: 'active',
-      expiresAt: params.expiresAt || getTodayIsoDate(),
-      createdByUid: uid,
-      createdAt: serverTimestamp(),
-    });
+    await withTimeout(
+      setDoc(doc(target.db, 'workspaces', params.buildingId, 'invites', code), {
+        code,
+        buildingId: params.buildingId,
+        buildingName: params.buildingName.slice(0, 140),
+        role: mapUiRoleToBackendRole(params.role),
+        unitCode: (params.unitCode || 'عام').slice(0, 32),
+        note: (params.note || '').slice(0, 200),
+        status: 'active',
+        expiresAt: params.expiresAt || getTodayIsoDate(),
+        createdByUid: uid,
+        createdAt: serverTimestamp(),
+      }),
+      15000
+    );
   } catch (error) {
     handleFirestoreError(
-      sdk.auth,
+      target.auth,
       error,
       OperationType.CREATE,
       `workspaces/${params.buildingId}/invites/${code}`
@@ -984,24 +1195,199 @@ export async function sparkCreateInvite(params: {
   return code;
 }
 
+export interface SparkInvitePreview {
+  buildingId: string;
+  buildingName: string;
+  unitCode: string;
+  roleLabel: DemoRole;
+  inviteeName: string;
+  expiresAt: string;
+  status: 'active' | 'used' | 'expired';
+  alreadyMember: boolean;
+}
+
+/**
+ * Fetches live invite details so the Join screen immediately displays
+ * the building name, unit, role, and validity before clicking Join (Section 0.1).
+ */
+export async function sparkPreviewInvite(params: {
+  buildingId: string;
+  inviteCode: string;
+  sovereignConfig?: SovereignFirebaseConfig | null;
+}): Promise<{ ok: true; preview: SparkInvitePreview } | { ok: false; error: string }> {
+  const cleanBuildingId = params.buildingId.trim();
+  const cleanCode = params.inviteCode.trim().toUpperCase();
+  if (!cleanBuildingId || !cleanCode) {
+    return { ok: false, error: 'أدخل رقم العمارة وكود الدعوة للمعاينة.' };
+  }
+  try {
+    const target = await resolveWorkspaceTarget(cleanBuildingId, params.sovereignConfig);
+    const [inviteSnap, memberSnap] = await withTimeout(
+      Promise.all([
+        getDoc(doc(target.db, 'workspaces', cleanBuildingId, 'invites', cleanCode)),
+        getDoc(doc(target.db, 'workspaces', cleanBuildingId, 'members', target.uid)),
+      ]),
+      12000
+    );
+
+    const alreadyMember =
+      memberSnap.exists() && String(memberSnap.data()?.status ?? '') === 'active';
+
+    if (!inviteSnap.exists()) {
+      return {
+        ok: false,
+        error: 'كود الدعوة غير صحيح أو غير موجود في هذه العمارة. تأكد من رقم العمارة والكود.',
+      };
+    }
+
+    const inv = inviteSnap.data() as {
+      buildingName?: string;
+      role?: string;
+      unitCode?: string;
+      note?: string;
+      status?: string;
+      expiresAt?: string;
+    };
+    const isExpired = Boolean(inv.expiresAt && inv.expiresAt < getTodayIsoDate());
+    const status: SparkInvitePreview['status'] =
+      inv.status !== 'active' ? 'used' : isExpired ? 'expired' : 'active';
+
+    return {
+      ok: true,
+      preview: {
+        buildingId: cleanBuildingId,
+        buildingName: String(inv.buildingName ?? cleanBuildingId),
+        unitCode: String(inv.unitCode ?? 'عام'),
+        roleLabel: mapBackendRoleToUiRole(String(inv.role ?? 'owner')),
+        inviteeName: String(inv.note ?? '').trim(),
+        expiresAt: String(inv.expiresAt ?? ''),
+        status,
+        alreadyMember,
+      },
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      error: translateFirebaseError(
+        error,
+        'تعذر قراءة تفاصيل الدعوة حالياً. تأكد من الاتصال بالإنترنت ومن صحة رقم العمارة.'
+      ),
+    };
+  }
+}
+
 export async function sparkRedeemInvite(params: {
   buildingId: string;
   inviteCode: string;
   user: HubUserProfile;
-}): Promise<{ ok: true; buildingName: string; role: DemoRole; link: HubBuildingLink } | { ok: false; error: string }> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) {
-    return { ok: false, error: 'يجب تسجيل الدخول بحساب جوجل أولًا.' };
-  }
-  const uid = sdk.auth.currentUser.uid;
+  sovereignConfig?: SovereignFirebaseConfig | null;
+}): Promise<
+  | {
+      ok: true;
+      buildingName: string;
+      role: DemoRole;
+      unitCode: string;
+      alreadyMember?: boolean;
+      link: HubBuildingLink;
+    }
+  | { ok: false; error: string }
+> {
   const cleanBuildingId = params.buildingId.trim();
   const cleanCode = params.inviteCode.trim().toUpperCase();
 
+  if (!cleanBuildingId) {
+    return { ok: false, error: 'يرجى إدخال رقم العمارة (مثال: BLD-...).' };
+  }
+  if (!cleanCode) {
+    return { ok: false, error: 'يرجى إدخال كود الدعوة.' };
+  }
+  if (!/^[a-zA-Z0-9_-]{3,80}$/.test(cleanBuildingId)) {
+    return { ok: false, error: 'صيغة رقم العمارة غير صالحة. تحقق من الرقم المرسل في الدعوة.' };
+  }
+  if (!/^[a-zA-Z0-9_-]{3,80}$/.test(cleanCode)) {
+    return { ok: false, error: 'صيغة كود الدعوة غير صالحة.' };
+  }
+
   try {
-    const inviteRef = doc(sdk.db, 'workspaces', cleanBuildingId, 'invites', cleanCode);
-    const inviteSnap = await getDoc(inviteRef);
+    const target = await resolveWorkspaceTarget(cleanBuildingId, params.sovereignConfig);
+    const uid = target.uid;
+
+    // 1. Check invite & existing membership upfront so we never crash on batch.set update rules
+    const inviteRef = doc(target.db, 'workspaces', cleanBuildingId, 'invites', cleanCode);
+    const memberRef = doc(target.db, 'workspaces', cleanBuildingId, 'members', uid);
+
+    const [inviteSnap, memberSnap] = await withTimeout(
+      Promise.all([getDoc(inviteRef), getDoc(memberRef)]),
+      15000
+    );
+
+    // If user is already an active member of this building (e.g., president testing their own link
+    // or a neighbor clicking the link a second time), open the building cleanly without burning the invite
+    if (memberSnap.exists()) {
+      const mData = memberSnap.data() as {
+        role?: string;
+        status?: string;
+        unitSummary?: string;
+      };
+      if (mData.status === 'active') {
+        const invName = inviteSnap.exists()
+          ? String((inviteSnap.data() as { buildingName?: string }).buildingName ?? '')
+          : '';
+        let resolvedName = invName;
+        if (!resolvedName) {
+          try {
+            const wsSnap = await getDoc(doc(target.db, 'workspaces', cleanBuildingId));
+            resolvedName = wsSnap.exists()
+              ? String((wsSnap.data() as { name?: string }).name ?? cleanBuildingId)
+              : cleanBuildingId;
+          } catch {
+            resolvedName = cleanBuildingId;
+          }
+        }
+        const existingRole = String(mData.role ?? 'owner');
+        const link: HubBuildingLink = {
+          buildingId: cleanBuildingId,
+          buildingName: resolvedName,
+          roleHint: existingRole,
+          status: 'active',
+          mode: 'spark-live',
+          ...(target.sovereignConfig
+            ? {
+                sovereignProjectId: target.sovereignConfig.projectId,
+                sovereignConfig: stripUndefined(target.sovereignConfig),
+              }
+            : {}),
+          linkedAt: new Date().toISOString(),
+        };
+        try {
+          await setDoc(
+            doc(target.hubDb, 'users', target.hubUid, 'buildingLinks', cleanBuildingId),
+            stripUndefined(link),
+            { merge: true }
+          );
+        } catch {
+          // Ignore if link already present
+        }
+        return {
+          ok: true,
+          alreadyMember: true,
+          buildingName: resolvedName,
+          role: mapBackendRoleToUiRole(existingRole),
+          unitCode: String(mData.unitSummary ?? ''),
+          link,
+        };
+      }
+      return {
+        ok: false,
+        error: 'عضويتك في هذه العمارة موقوفة حالياً. تواصل مع رئيس اتحاد الملاك لإعادة تفعيلها.',
+      };
+    }
+
     if (!inviteSnap.exists()) {
-      return { ok: false, error: 'كود الدعوة غير صحيح أو غير موجود في هذه العمارة.' };
+      return {
+        ok: false,
+        error: 'كود الدعوة غير صحيح أو رقم العمارة غير موجود. راجع الدعوة وأعد المحاولة.',
+      };
     }
     const inv = inviteSnap.data() as {
       buildingName?: string;
@@ -1011,79 +1397,121 @@ export async function sparkRedeemInvite(params: {
       expiresAt?: string;
     };
     if (inv.status !== 'active') {
-      return { ok: false, error: 'تم استخدام كود الدعوة هذا مسبقًا أو تم إلغاؤه ولا يمكن إعادة استخدامه.' };
+      return {
+        ok: false,
+        error: 'تم استخدام كود الدعوة هذا مسبقًا أو تم إلغاؤه ولا يمكن استخدامه مرة أخرى.',
+      };
     }
     if (inv.expiresAt && inv.expiresAt < getTodayIsoDate()) {
-      return { ok: false, error: 'انتهت صلاحية كود الدعوة هذا. يرجى طلب كود دعوة جديد من الإدارة.' };
+      return {
+        ok: false,
+        error: 'انتهت صلاحية كود الدعوة هذا. اطلب من رئيس اتحاد الملاك إنشاء دعوة جديدة.',
+      };
     }
 
     const backendRole = String(inv.role ?? 'owner');
     const buildingName = String(inv.buildingName ?? cleanBuildingId);
+    const unitCode = String(inv.unitCode || 'غير محدد').slice(0, 120);
     const link: HubBuildingLink = {
       buildingId: cleanBuildingId,
       buildingName,
       roleHint: backendRole,
       status: 'active',
       mode: 'spark-live',
+      ...(target.sovereignConfig
+        ? {
+            sovereignProjectId: target.sovereignConfig.projectId,
+            sovereignConfig: stripUndefined(target.sovereignConfig),
+          }
+        : {}),
       linkedAt: new Date().toISOString(),
     };
 
-    const batch = writeBatch(sdk.db);
-    batch.set(doc(sdk.db, 'workspaces', cleanBuildingId, 'members', uid), {
+    const batch = writeBatch(target.db);
+    batch.set(memberRef, {
       uid,
-      name: params.user.displayName.slice(0, 120),
-      email: params.user.email.slice(0, 254),
+      name: (params.user.displayName || 'عضو جديد').trim().slice(0, 120),
+      email: (params.user.email || '').trim().slice(0, 254),
       role: backendRole,
-      unitSummary: String(inv.unitCode || 'غير محدد').slice(0, 120),
+      unitSummary: unitCode,
       status: 'active',
       inviteCode: cleanCode,
       joinedAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    // A5: Mark invite consumed with consumer UID & server timestamp (enforced by Firestore rules)
+    // Mark invite consumed atomically (single-use enforcement)
     batch.update(inviteRef, {
       status: 'used',
       usedByUid: uid,
       usedAt: serverTimestamp(),
     });
-    batch.set(doc(sdk.db, 'users', uid, 'buildingLinks', cleanBuildingId), link);
-    await batch.commit();
+    if (!target.sovereignConfig) {
+      batch.set(
+        doc(target.db, 'users', target.hubUid, 'buildingLinks', cleanBuildingId),
+        stripUndefined(link)
+      );
+    }
+    await withTimeout(batch.commit(), 15000);
+
+    if (target.sovereignConfig) {
+      registerBuildingSovereignConfig(cleanBuildingId, target.sovereignConfig);
+      try {
+        await setDoc(
+          doc(target.hubDb, 'users', target.hubUid, 'buildingLinks', cleanBuildingId),
+          stripUndefined(link)
+        );
+      } catch {
+        // Non-fatal if hub link sync is skipped
+      }
+    }
 
     return {
       ok: true,
       buildingName,
       role: mapBackendRoleToUiRole(backendRole),
+      unitCode,
       link,
     };
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'تعذر تفعيل الدعوة.';
-    return { ok: false, error: message };
+    return {
+      ok: false,
+      error: translateFirebaseError(
+        error,
+        'تعذر تفعيل الدعوة حالياً. تأكد من صحة رقم العمارة وكود الدعوة ثم أعد المحاولة.'
+      ),
+    };
   }
 }
 
 export async function sparkRenameWorkspace(
   buildingId: string,
-  uid: string,
+  _hubUid: string,
   newName: string
 ): Promise<void> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) return;
+  const target = await resolveWorkspaceTarget(buildingId);
   const cleanName = newName.trim().slice(0, 140);
   if (cleanName.length < 2) {
     throw new Error('يجب أن لا يقل اسم العمارة عن حرفين.');
   }
-  const batch = writeBatch(sdk.db);
-  batch.update(doc(sdk.db, 'workspaces', buildingId), {
+  const batch = writeBatch(target.db);
+  batch.update(doc(target.db, 'workspaces', buildingId), {
     name: cleanName,
     updatedAt: serverTimestamp(),
   });
-  batch.update(doc(sdk.db, 'users', uid, 'buildingLinks', buildingId), {
-    buildingName: cleanName,
-  });
+  if (!target.sovereignConfig) {
+    batch.update(doc(target.db, 'users', target.hubUid, 'buildingLinks', buildingId), {
+      buildingName: cleanName,
+    });
+  }
   try {
-    await batch.commit();
+    await withTimeout(batch.commit(), 15000);
+    if (target.sovereignConfig) {
+      await updateDoc(doc(target.hubDb, 'users', target.hubUid, 'buildingLinks', buildingId), {
+        buildingName: cleanName,
+      });
+    }
   } catch (error) {
-    handleFirestoreError(sdk.auth, error, OperationType.UPDATE, `workspaces/${buildingId}`);
+    handleFirestoreError(target.auth, error, OperationType.UPDATE, `workspaces/${buildingId}`);
   }
 }
 
@@ -1108,16 +1536,18 @@ export async function sparkUpdateMember(params: {
   status?: 'active' | 'revoked';
   role?: string;
 }): Promise<void> {
-  const sdk = await ensureHubReady();
-  if (!sdk || !sdk.auth.currentUser) return;
+  const target = await resolveWorkspaceTarget(params.buildingId);
   const patch: Record<string, unknown> = { updatedAt: serverTimestamp() };
   if (params.status) patch.status = params.status;
   if (params.role) patch.role = mapUiRoleToBackendRole(params.role);
   try {
-    await updateDoc(doc(sdk.db, 'workspaces', params.buildingId, 'members', params.memberUid), patch);
+    await withTimeout(
+      updateDoc(doc(target.db, 'workspaces', params.buildingId, 'members', params.memberUid), patch),
+      15000
+    );
   } catch (error) {
     handleFirestoreError(
-      sdk.auth,
+      target.auth,
       error,
       OperationType.UPDATE,
       `workspaces/${params.buildingId}/members/${params.memberUid}`

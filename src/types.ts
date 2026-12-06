@@ -147,13 +147,21 @@ export interface PaymentSubmission {
   method: 'تحويل بنكي' | 'إنستاباي' | 'نقدي للصندوق';
   referenceNumber: string;
   submittedAt: string;
-  status: 'قيد المراجعة' | 'معتمد' | 'مرفوض';
+  status: 'قيد المراجعة' | 'بانتظار الاعتماد الثاني' | 'معتمد' | 'مرفوض';
   accountId: FinancialAccountId;
   notes?: string;
   rejectionReason?: string;
   submittedByUid?: string;
   submittedByRole?: string;
   submittedByName?: string;
+  firstApprovedByUid?: string;
+  firstApprovedByRole?: string;
+  firstApprovedByName?: string;
+  firstApprovedAt?: string;
+  secondApprovedByUid?: string;
+  secondApprovedByRole?: string;
+  secondApprovedByName?: string;
+  secondApprovedAt?: string;
   reopenedFromReversalId?: string;
   proofPreviewDataUrl?: string;
 }
@@ -222,6 +230,7 @@ export interface DemoAuditEvent {
     | 'EXPENSE_APPROVED'
     | 'EXPENSE_REJECTED'
     | 'BANK_OVERDRAFT_AUTHORIZED'
+    | 'PAYMENT_FIRST_APPROVED'
     | 'RECEIPT_ISSUED'
     | 'RECEIPT_REVERSED'
     | 'PAYMENT_ALLOCATED'
@@ -362,6 +371,18 @@ export interface BuildingMembership {
   status: 'نشط' | 'موقوف';
 }
 
+export type CurrencyCode =
+  | 'EGP'
+  | 'SAR'
+  | 'AED'
+  | 'KWD'
+  | 'QAR'
+  | 'BHD'
+  | 'OMR'
+  | 'JOD'
+  | 'USD'
+  | 'EUR';
+
 export interface BuildingData {
   id: string;
   name: string;
@@ -372,7 +393,7 @@ export interface BuildingData {
   archived?: boolean;
   totalFloors: number;
   builtYear: number;
-  currency: 'EGP';
+  currency: CurrencyCode;
   defaultAllocationMethod: AllocationMethod;
   receiptPrefix: string;
   receiptSeqPad: number;

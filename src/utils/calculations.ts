@@ -207,12 +207,68 @@ export function minorToEgp(minor: number): number {
   return minor / 100;
 }
 
+export interface CurrencyCatalogItem {
+  code: import('../types').CurrencyCode;
+  symbol: string;
+  nameAr: string;
+}
+
+export const SUPPORTED_CURRENCIES: CurrencyCatalogItem[] = [
+  { code: 'EGP', symbol: 'ج.م', nameAr: 'الجنيه المصري (ج.م)' },
+  { code: 'SAR', symbol: 'ر.س', nameAr: 'الريال السعودي (ر.س)' },
+  { code: 'AED', symbol: 'د.إ', nameAr: 'الدرهم الإماراتي (د.إ)' },
+  { code: 'KWD', symbol: 'د.ك', nameAr: 'الدينار الكويتي (د.ك)' },
+  { code: 'QAR', symbol: 'ر.ق', nameAr: 'الريال القطري (ر.ق)' },
+  { code: 'BHD', symbol: 'د.ب', nameAr: 'الدينار البحريني (د.ب)' },
+  { code: 'OMR', symbol: 'ر.ع', nameAr: 'الريال العماني (ر.ع)' },
+  { code: 'JOD', symbol: 'د.أ', nameAr: 'الدينار الأردني (د.أ)' },
+  { code: 'USD', symbol: '$', nameAr: 'الدولار الأمريكي ($)' },
+  { code: 'EUR', symbol: '€', nameAr: 'اليورو (€)' },
+];
+
+const CURRENCY_MAP = new Map<string, CurrencyCatalogItem>(
+  SUPPORTED_CURRENCIES.map((c) => [c.code, c])
+);
+
+let activeDisplayCurrency: import('../types').CurrencyCode = 'EGP';
+
+export function isSupportedCurrency(code: unknown): code is import('../types').CurrencyCode {
+  return typeof code === 'string' && CURRENCY_MAP.has(code);
+}
+
+export function normalizeCurrencyCode(code: unknown): import('../types').CurrencyCode {
+  if (isSupportedCurrency(code)) return code;
+  return 'EGP';
+}
+
+export function setActiveDisplayCurrency(code?: import('../types').CurrencyCode | string): void {
+  activeDisplayCurrency = normalizeCurrencyCode(code);
+}
+
+export function getActiveDisplayCurrency(): import('../types').CurrencyCode {
+  return activeDisplayCurrency;
+}
+
+export function getCurrencySymbol(code?: import('../types').CurrencyCode | string): string {
+  const key = code ? normalizeCurrencyCode(code) : activeDisplayCurrency;
+  return CURRENCY_MAP.get(key)?.symbol ?? 'ج.م';
+}
+
+export function getCurrencyNameAr(code?: import('../types').CurrencyCode | string): string {
+  const key = code ? normalizeCurrencyCode(code) : activeDisplayCurrency;
+  return CURRENCY_MAP.get(key)?.nameAr ?? 'الجنيه المصري (ج.م)';
+}
+
 /**
- * Consistent display formatting from integer minor units (piasters).
- * Never silently truncates or rounds fractional piasters.
+ * Consistent display formatting from integer minor units (100 minor = 1 major unit).
+ * Automatically uses the active building's currency unless an explicit currency code is passed.
  */
-export function formatMinorEgp(minor: number): string {
+export function formatMinorEgp(
+  minor: number,
+  currency?: import('../types').CurrencyCode | string
+): string {
   if (!Number.isFinite(minor)) return '—';
+  const symbol = getCurrencySymbol(currency);
   const intMinor = Math.trunc(minor);
   const isNegative = intMinor < 0;
   const absMinor = Math.abs(intMinor);
@@ -223,9 +279,9 @@ export function formatMinorEgp(minor: number): string {
   }).format(whole);
   const sign = isNegative ? '-' : '';
   if (piasters === 0) {
-    return `${sign}${wholeFormatted} ج.م`;
+    return `${sign}${wholeFormatted} ${symbol}`;
   }
-  return `${sign}${wholeFormatted}.${String(piasters).padStart(2, '0')} ج.م`;
+  return `${sign}${wholeFormatted}.${String(piasters).padStart(2, '0')} ${symbol}`;
 }
 
 export function formatMinorExport(minor: number): string {
@@ -238,9 +294,12 @@ export function formatMinorExport(minor: number): string {
   return `${isNegative ? '-' : ''}${whole}.${String(piasters).padStart(2, '0')}`;
 }
 
-export function formatEgp(amount: number): string {
+export function formatEgp(
+  amount: number,
+  currency?: import('../types').CurrencyCode | string
+): string {
   if (!Number.isFinite(amount)) return '—';
-  return formatMinorEgp(Math.round(amount * 100));
+  return formatMinorEgp(Math.round(amount * 100), currency);
 }
 
 export function formatPct(value: number): string {
